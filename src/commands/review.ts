@@ -59,6 +59,8 @@ export interface ReviewOptions {
   config?: GauntletConfig | undefined;
   memoryPath?: string;
   writeReport?: boolean;
+  /** `--url`: sweep this page with the prove backend instead of ingesting a report. */
+  url?: string;
   now?: () => Date;
   reportId?: string;
   reviewerRunId?: string;
@@ -120,9 +122,23 @@ function selectReviewer(
     });
   }
   if (name === 'prove') {
+    const p = config?.prove;
+    // A configured url means drive; otherwise fall back to ingesting a report.
+    // Defaulting reportPath only when no url is set keeps the two modes from
+    // silently overlapping — a stale report next to a fresh url would be the
+    // worst of both.
     return new ProveReviewer({
-      reportPath: config?.prove?.reportPath ?? '.gauntlet/proof-report.json',
       repoRoot: opts.repoRoot,
+      ...(opts.url !== undefined ? { url: opts.url } : p?.url !== undefined ? { url: p.url } : {}),
+      ...(p?.route !== undefined ? { route: p.route } : {}),
+      ...(p?.followNavigation !== undefined ? { followNavigation: p.followNavigation } : {}),
+      ...(p?.maxAffordances !== undefined ? { maxAffordances: p.maxAffordances } : {}),
+      ...(p?.cdpEndpoint !== undefined ? { cdpEndpoint: p.cdpEndpoint } : {}),
+      ...(opts.url === undefined && p?.url === undefined
+        ? { reportPath: p?.reportPath ?? '.gauntlet/proof-report.json' }
+        : p?.reportPath !== undefined
+          ? { reportPath: p.reportPath }
+          : {}),
     });
   }
   if (name === 'assay') {

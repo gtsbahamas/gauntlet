@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "reportId": "0ab80c9d-144f-485a-843e-0f172df88e09",
+  "stage": "project",
+  "backend": "prove",
+  "startedAt": "2026-08-26T22:11:03.157Z",
+  "durationMs": 2119,
+  "reviewOutcome": "inconclusive",
+  "gateDecision": "warn",
+  "findings": [
+    {
+      "ruleId": "runtime/invisible-state-flip",
+      "type": "dead-affordance",
+      "severity": "high",
+      "title": "On Cursor or Codex instead? → changes state but nothing a user can see",
+      "claim": "Declared effect \"reveal\" produced no perceptible change. state changed on details and nothing became visible, moved, or said anything different",
+      "evidence": {
+        "kind": "runtime",
+        "route": "/install",
+        "selector": "[data-gauntlet-af=\"17\"]",
+        "role": "summary",
+        "name": "On Cursor or Codex instead? →",
+        "effectClass": "reveal",
+        "observed": "state changed on details; nothing appeared, moved, resized or changed text; trigger y=513"
+      },
+      "verification": {
+        "method": "trace",
+        "status": "verified",
+        "details": "invisible-state-flip"
+      },
+      "suggestion": "Make the state visible, or remove the control. If the content it discloses is already on screen in both states, the promise is fulfilled before the click and the control is decoration.",
+      "confidence": "high",
+      "schemaVersion": 1,
+      "id": "f_032aa133f2c920d4",
+      "occurrenceId": "o_05901f8671c42568",
+      "evidenceStatus": "observed",
+      "provenance": {
+        "backend": "prove",
+        "reviewerRunId": "b3c9dadf-76c1-4545-b196-ea856da7454b"
+      }
+    }
+  ],
+  "suppressedFindingCount": 0,
+  "invalidFindingCount": 28,
+  "warnings": [
+    "not measured: Seatrial home (a) — navigates to /; following it would end this surface's sweep",
+    "not measured: Seatrial home (a) — navigates to /; following it would end this surface's sweep",
+    "not measured: Scan (a) — navigates to /scan; following it would end this surface's sweep",
+    "not measured: Monitor (a) — navigates to /monitors; following it would end this surface's sweep",
+    "not measured: Verify · Assay (a) — navigates to /assay; following it would end this surface's sweep",
+    "not measured: Certify · Readygate (a) — navigates to /readygate; following it would end this surface's sweep",
+    "not measured: How it works (a) — navigates to /landing; following it would end this surface's sweep",
+    "not measured: Pricing (a) — navigates to /pricing; following it would end this surface's sweep",
+    "not measured: Add to your AI (a) — navigates to /install; following it would end this surface's sweep",
+    "not measured: Join cohort (a) — navigates to /join; following it would end this surface's sweep",
+    "not measured: Watch live (a) — navigates to /watch; following it would end this surface's sweep",
+    "not measured: Skool↗ (a) — navigates to https://www.skool.com/earlyaidopters/about?ref=2860b8a01c264a76bd4e449eb96f53f3; following it would end this surface's sweep",
+    "not measured: Log in (a) — navigates to /auth/login; following it would end this surface's sweep",
+    "not measured: Scan my app → (a) — navigates to /scan; following it would end this surface's sweep",
+    "not measured: Switch to daylight (switch) — a real click could not be delivered twice running: no clickable element for [data-gauntlet-af=\"15\"]",
+    "not measured: MCP quickstart (a) — navigates to /docs/mcp; following it would end this surface's sweep",
+    "not measured: MCP workflow (a) — navigates to /docs/mcp/workflow; following it would end this surface's sweep",
+    "not measured: Gauntlet (a) — navigates to https://github.com/gtsbahamas/gauntlet; following it would end this surface's sweep",
+    "not measured: Free account (a) — navigates to /auth/signup; following it would end this surface's sweep",
+    "not measured: Join Early AI-dopters → (a) — navigates to https://www.skool.com/earlyaidopters/about?ref=2860b8a01c264a76bd4e449eb96f53f3; following it would end this surface's sweep",
+    "not measured: Already a member? Sign in (a) — navigates to /auth/login; following it would end this surface's sweep",
+    "not measured: Try a public scan first (a) — navigates to /scan; following it would end this surface's sweep",
+    "not measured: Full MCP docs (a) — navigates to /docs/mcp; following it would end this surface's sweep",
+    "not measured: Privacy (a) — navigates to /legal/privacy; following it would end this surface's sweep",
+    "not measured: Terms (a) — navigates to /legal/terms; following it would end this surface's sweep",
+    "not measured: Platform agreement (a) — navigates to /legal/platform-agreement; following it would end this surface's sweep",
+    "not measured: SKOOL · EARLY AI-DOPTERS (a) — navigates to https://www.skool.com/earlyaidopters/about?ref=2860b8a01c264a76bd4e449eb96f53f3; following it would end this surface's sweep",
+    "no journey was driven on /install: controls are parts, the call to action is the machine. An undriven journey is blocked with a reason, never an omission",
+    "backend prove located 28 finding(s) it could not report; the review is inconclusive rather than clean, because an ungrounded finding is still a finding"
+  ],
+  "errors": [],
+  "_comment": "gauntlet review --stage=project against a real browser, 2026-08-26. Config was {backend:\"prove\", prove:{url:\"https://seatrial.io/install\"}} and nothing else — Gauntlet drove headless Chrome over CDP, enumerated 30 affordances, and found a live invisible-state-flip. 28 unmeasured (mostly navigation links) is why this is inconclusive rather than clean."
+}

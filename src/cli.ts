@@ -52,6 +52,7 @@ Review options:
   --repo=<path>            repository root (default: cwd)
   --backend=<name>         reviewer backend (default: gauntlet.json, else "fake")
   --fixture=<name>         fake-backend fixture, for testing the pipeline
+  --url=<url>              prove backend: sweep this page in a real browser
   --base=<ref>             base ref for the branch stage (default: origin/main)
   --file=<path>            review these files explicitly (repeatable)
   --timeout-ms=<n>         override the stage timeout
@@ -112,6 +113,7 @@ const VALUE_FLAGS = new Set([
   'repo',
   'backend',
   'fixture',
+  'url',
   'base',
   'file',
   'timeout-ms',
@@ -218,6 +220,7 @@ async function runReviewCommand(
     stage: stage as Stage,
     ...(stringFlag(args, 'backend') !== undefined ? { backend: stringFlag(args, 'backend')! } : {}),
     ...(fixture !== undefined ? { fixture: fixture as FakeFixture } : {}),
+    ...(stringFlag(args, 'url') !== undefined ? { url: stringFlag(args, 'url')! } : {}),
     ...(stringFlag(args, 'base') !== undefined ? { baseRef: stringFlag(args, 'base')! } : {}),
     ...(files && files.length > 0 ? { explicitFiles: files } : {}),
     flags: policyFlags(args),

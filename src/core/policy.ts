@@ -205,7 +205,21 @@ export const ConfigSchema = z
      */
     prove: z
       .object({
-        /** Path to the proof report, relative to the repo root or absolute. */
+        /** Drive mode: the URL Gauntlet sweeps itself. */
+        url: z.string().min(1).optional(),
+        /** How the route appears in evidence and identity. Defaults to the page's path. */
+        route: z.string().min(1).optional(),
+        /**
+         * Follow controls that navigate away. Off by default: following one
+         * ends the sweep of THIS surface, and a half-swept surface reported as
+         * swept is the failure the prove backend exists to stop.
+         */
+        followNavigation: z.boolean().optional(),
+        /** Cap the sweep. What it cuts off is NAMED, never silently dropped. */
+        maxAffordances: z.number().int().positive().optional(),
+        /** Where Chrome's DevTools endpoint listens. Default http://127.0.0.1:9222. */
+        cdpEndpoint: z.string().min(1).optional(),
+        /** Ingest mode: a proof report produced elsewhere. */
         reportPath: z.string().min(1).optional(),
       })
       .strict()

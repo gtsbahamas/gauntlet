@@ -25,6 +25,9 @@ import {
   type RuntimeEvidence,
 } from '../core/schema.js';
 import { classify, describeMeasurement, type Perceptibility } from '../prove/oracle.js';
+import { sweep } from '../prove/sweep.js';
+import { CdpDriver } from '../prove/cdp.js';
+import type { UiDriver } from '../prove/driver.js';
 import type { ReviewRequest } from '../core/context.js';
 import type { StagePolicy } from '../core/policy.js';
 import type { RawOutput, Reviewer } from './types.js';
@@ -54,8 +57,20 @@ const AffordanceSchema = z.object({
   role: z.string().min(1),
   name: z.string().min(1),
   effectClass: z.enum(EFFECT_CLASSES),
-  /** The element whose perceptibility was measured after the press. */
-  measurement: MeasurementSchema,
+  /**
+   * The element whose perceptibility was measured after the press. Absent only
+   * when there was no effect to measure and `stateFlip` says why.
+   */
+  measurement: MeasurementSchema.optional(),
+  /**
+   * The press changed a control's STATE and changed nothing a person could
+   * see. There is no element to measure — that is the finding. Shape 2 in
+   * prove-every-action, and the one shape indistinguishable from a dead
+   * handler without this check.
+   */
+  stateFlip: z
+    .object({ changed: z.array(z.string()).min(1), detail: z.string().min(1) })
+    .optional(),
   /** Where the control itself sat, so a report can say "trigger here, effect there". */
   triggerTop: z.number().optional(),
   /** A deliberately inert control, with the reason a user can see. */
@@ -119,7 +134,11 @@ const SEVERITY: Record<string, RawFinding['severity']> = {
   sliver: 'medium',
 };
 
-function evidenceFor(route: string, a: Affordance, observed: string): RuntimeEvidence {
+function evidenceFor(
+  route: string,
+  a: Affordance & { measurement: NonNullable<Affordance['measurement']> },
+  observed: string,
+): RuntimeEvidence {
   return {
     kind: 'runtime',
     route,
@@ -148,6 +167,34 @@ export function findingsFromReport(report: ProveReport): {
     // visible to the user. A control disabled with nothing said is a dead end.
     if (a.refusedReason !== undefined) continue;
 
+    if (a.stateFlip !== undefined) {
+      findings.push({
+        ruleId: 'runtime/invisible-state-flip',
+        type: 'dead-affordance',
+        severity: 'high',
+        title: `${a.name} changes state but nothing a user can see`,
+        claim: `Declared effect "${a.effectClass}" produced no perceptible change. ${a.stateFlip.detail}`,
+        evidence: {
+          kind: 'runtime',
+          route: report.route,
+          selector: a.selector,
+          role: a.role,
+          name: a.name,
+          effectClass: a.effectClass,
+          observed:
+            `state changed on ${a.stateFlip.changed.join(', ')}; nothing appeared, moved, resized ` +
+            `or changed text${a.triggerTop === undefined ? '' : `; trigger y=${Math.round(a.triggerTop)}`}`,
+        },
+        verification: { method: 'trace', status: 'verified', details: 'invisible-state-flip' },
+        suggestion:
+          'Make the state visible, or remove the control. If the content it discloses is already ' +
+          'on screen in both states, the promise is fulfilled before the click and the control is decoration.',
+        confidence: 'high',
+      });
+      continue;
+    }
+
+    if (a.measurement === undefined) continue;
     const verdict = classify(a.measurement as Perceptibility);
     if (verdict.perceptible) continue;
 
@@ -158,7 +205,7 @@ export function findingsFromReport(report: ProveReport): {
       severity: SEVERITY[verdict.verdict] ?? 'high',
       title: `${a.name} produces nothing a user can see`,
       claim: `Declared effect "${a.effectClass}" did not become perceptible: ${verdict.reason}`,
-      evidence: evidenceFor(report.route, a, observed),
+      evidence: evidenceFor(report.route, { ...a, measurement: a.measurement }, observed),
       verification: { method: 'trace', status: 'verified', details: verdict.verdict },
       suggestion: SUGGESTION[verdict.verdict] ?? 'Make the effect perceptible where the trigger is.',
       confidence: 'high',
@@ -232,9 +279,27 @@ const SUGGESTION: Record<string, string> = {
 };
 
 export interface ProveOptions {
-  /** Path to the proof report, relative to the repository root or absolute. */
-  reportPath: string;
   repoRoot: string;
+  /**
+   * Ingest mode: a proof report someone else produced. Still supported and
+   * still useful — a CI job, a cmux session, or a hand-driven Phase 5 can all
+   * write one — but it is no longer the only way in.
+   */
+  reportPath?: string;
+  /**
+   * Drive mode: Gauntlet runs the sweep itself against a real browser. This is
+   * the answer to "does Gauntlet review a UI" — it does, and the algorithm with
+   * the judgement in it (enumerate, declare, restore, press, measure, classify)
+   * is Gauntlet's own and tested, rather than advice a caller may or may not
+   * follow.
+   */
+  url?: string;
+  route?: string;
+  followNavigation?: boolean;
+  maxAffordances?: number;
+  cdpEndpoint?: string;
+  /** Injectable for tests; defaults to a CDP driver against a running Chrome. */
+  driver?: UiDriver;
 }
 
 export class ProveReviewer implements Reviewer {
@@ -255,7 +320,57 @@ export class ProveReviewer implements Reviewer {
 
   constructor(private readonly opts: ProveOptions) {}
 
-  review(_request: ReviewRequest, _policy: StagePolicy): Promise<RawOutput> {
+  async review(_request: ReviewRequest, _policy: StagePolicy): Promise<RawOutput> {
+    const started = Date.now();
+    const report = this.opts.url !== undefined ? await this.drive() : this.ingest();
+    const { findings, unreportable, warnings } = findingsFromReport(report);
+    return {
+      backend: this.name,
+      stdout: JSON.stringify({ schemaVersion: SCHEMA_VERSION, findings }),
+      stderr: '',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: Date.now() - started,
+      truncated: false,
+      // Driving a browser cannot edit the worktree, and saying so explicitly is
+      // different from saying "could not check".
+      mutatedFiles: [],
+      warnings,
+      unreportableFindings: unreportable,
+    };
+  }
+
+  /** Drive a real browser through the sweep. */
+  private async drive(): Promise<ProveReport> {
+    const driver =
+      this.opts.driver ??
+      new CdpDriver(this.opts.cdpEndpoint !== undefined ? { endpoint: this.opts.cdpEndpoint } : {});
+    try {
+      return await sweep({
+        driver,
+        url: this.opts.url as string,
+        ...(this.opts.route !== undefined ? { route: this.opts.route } : {}),
+        ...(this.opts.followNavigation !== undefined
+          ? { followNavigation: this.opts.followNavigation }
+          : {}),
+        ...(this.opts.maxAffordances !== undefined
+          ? { maxAffordances: this.opts.maxAffordances }
+          : {}),
+      });
+    } finally {
+      // Only close a driver we made. A caller-supplied one is theirs to manage.
+      if (this.opts.driver === undefined) await driver.close();
+    }
+  }
+
+  /** Read a proof report someone else produced. */
+  private ingest(): ProveReport {
+    if (this.opts.reportPath === undefined) {
+      throw new ConfigError(
+        'the prove backend needs either prove.url (drive a browser) or prove.reportPath ' +
+          '(ingest a report someone else produced); neither is configured',
+      );
+    }
     const abs = path.isAbsolute(this.opts.reportPath)
       ? this.opts.reportPath
       : path.join(this.opts.repoRoot, this.opts.reportPath);
@@ -278,20 +393,6 @@ export class ProveReviewer implements Reviewer {
       );
     }
 
-    const { findings, unreportable, warnings } = findingsFromReport(parsed.data);
-    return Promise.resolve({
-      backend: this.name,
-      stdout: JSON.stringify({ schemaVersion: SCHEMA_VERSION, findings }),
-      stderr: '',
-      exitCode: 0,
-      timedOut: false,
-      durationMs: 0,
-      truncated: false,
-      // Reading a JSON file cannot edit the worktree, and saying so explicitly
-      // is different from saying "could not check".
-      mutatedFiles: [],
-      warnings,
-      unreportableFindings: unreportable,
-    });
+    return parsed.data;
   }
 }
