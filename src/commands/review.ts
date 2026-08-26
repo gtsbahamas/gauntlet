@@ -18,6 +18,7 @@ import { signalReview, type SendOptions } from '../core/signal.js';
 import type { Report, Stage, VerdictRecord } from '../core/schema.js';
 import { FAKE_FIXTURES, FakeReviewer, type FakeFixture } from '../backends/fake.js';
 import { CliReviewer } from '../backends/cli.js';
+import { ProveReviewer } from '../backends/prove.js';
 import { assayReviewerFromConfig } from '../backends/assay.js';
 import type { Reviewer } from '../backends/types.js';
 import { exitCodeForReport, type ExitCode } from '../output/exit-codes.js';
@@ -116,6 +117,12 @@ function selectReviewer(
       ...(cli?.maxOutputBytes !== undefined ? { maxOutputBytes: cli.maxOutputBytes } : {}),
       ...(cli?.killGraceMs !== undefined ? { killGraceMs: cli.killGraceMs } : {}),
       ...(cli?.mutationIgnore !== undefined ? { mutationIgnore: cli.mutationIgnore } : {}),
+    });
+  }
+  if (name === 'prove') {
+    return new ProveReviewer({
+      reportPath: config?.prove?.reportPath ?? '.gauntlet/proof-report.json',
+      repoRoot: opts.repoRoot,
     });
   }
   if (name === 'assay') {

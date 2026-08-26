@@ -199,6 +199,18 @@ export const ConfigSchema = z
       .strict()
       .optional(),
     /**
+     * Prove backend: findings measured in a running app rather than read out of
+     * code. Gauntlet does not drive a browser — whatever did writes a report and
+     * this points at it.
+     */
+    prove: z
+      .object({
+        /** Path to the proof report, relative to the repo root or absolute. */
+        reportPath: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+    /**
      * Opt-in usage signal. Note what is *absent*: there is no way to switch it
      * on from here. Consent is user-scoped, so a committed config cannot opt a
      * contributor in — `allowed: false` lets a repository forbid it outright,
