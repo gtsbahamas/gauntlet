@@ -1,0 +1,293 @@
+/**
+ * Stage policies, configuration precedence, and the outcome/gate split.
+ *
+ * The split is the important part:
+ *   reviewOutcome  what happened during the review
+ *   gateDecision   what this stage should do about it
+ *
+ * They are separate fields because one flaky finding among six should not be
+ * able to turn a sound review into a blocked commit, and a non-blocking
+ * stop-hook must be able to pass without anyone rewriting `inconclusive` to
+ * `clean`.
+ */
+import { z } from 'zod';
+import { ConfigError } from './errors.js';
+import {
+  SEVERITIES,
+  CONFIDENCES,
+  STAGES,
+  type Confidence,
+  type Finding,
+  type GateDecision,
+  type ReviewOutcome,
+  type Severity,
+  type Stage,
+} from './schema.js';
+
+export type BlockingSeverity = Severity | 'none';
+export type InconclusiveBehavior = 'pass' | 'warn' | 'block';
+
+export interface StagePolicy {
+  stage: Stage;
+  timeoutMs: number;
+  reviewTypes: string[];
+  minConfidence: Confidence;
+  blockingSeverity: BlockingSeverity;
+  /** Repair retries after a parse/validation failure. A retry never rescues a timeout. */
+  retries: number;
+  inconclusiveBehavior: InconclusiveBehavior;
+  ignore: string[];
+  maxFileBytes: number;
+  maxBundleBytes: number;
+  maxFindings: number;
+  /** Refuse dismissals introduced by the change under review. */
+  protectMemory: boolean;
+  strictSecurityDismissals: boolean;
+  /** If the backend edits the worktree: false makes that inconclusive. */
+  allowFileMutations: boolean;
+}
+
+const SEVERITY_RANK: Record<Severity, number> = {
+  info: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+};
+const CONFIDENCE_RANK: Record<Confidence, number> = { low: 0, medium: 1, high: 2 };
+
+export const DEFAULT_IGNORE = [
+  'node_modules/**',
+  'dist/**',
+  'build/**',
+  'coverage/**',
+  '.git/**',
+  '.gauntlet/**',
+  '**/*.min.js',
+  '**/*.lock',
+  'pnpm-lock.yaml',
+  'package-lock.json',
+];
+
+const BASE: Omit<StagePolicy, 'stage'> = {
+  timeoutMs: 120_000,
+  reviewTypes: ['quality', 'security'],
+  minConfidence: 'low',
+  blockingSeverity: 'high',
+  retries: 1,
+  inconclusiveBehavior: 'warn',
+  ignore: DEFAULT_IGNORE,
+  maxFileBytes: 256 * 1024,
+  maxBundleBytes: 1024 * 1024,
+  maxFindings: 100,
+  protectMemory: false,
+  strictSecurityDismissals: true,
+  allowFileMutations: false,
+};
+
+export const STAGE_DEFAULTS: Record<Stage, StagePolicy> = {
+  'stop-hook': {
+    ...BASE,
+    stage: 'stop-hook',
+    timeoutMs: 60_000,
+    minConfidence: 'medium',
+    blockingSeverity: 'critical',
+    inconclusiveBehavior: 'warn',
+    maxFindings: 20,
+  },
+  'pre-commit': {
+    ...BASE,
+    stage: 'pre-commit',
+    timeoutMs: 120_000,
+    blockingSeverity: 'high',
+    inconclusiveBehavior: 'block',
+    maxFindings: 50,
+  },
+  branch: {
+    ...BASE,
+    stage: 'branch',
+    timeoutMs: 600_000,
+    reviewTypes: ['quality', 'security', 'adversarial'],
+    blockingSeverity: 'high',
+    inconclusiveBehavior: 'block',
+    protectMemory: true,
+    maxBundleBytes: 4 * 1024 * 1024,
+  },
+  project: {
+    ...BASE,
+    stage: 'project',
+    timeoutMs: 3_600_000,
+    reviewTypes: ['quality', 'security', 'adversarial', 'house-rules'],
+    blockingSeverity: 'none',
+    inconclusiveBehavior: 'warn',
+    maxBundleBytes: 16 * 1024 * 1024,
+    maxFindings: 500,
+  },
+};
+
+const PolicyOverrideSchema = z
+  .object({
+    timeoutMs: z.number().int().positive().optional(),
+    reviewTypes: z.array(z.string().min(1)).optional(),
+    minConfidence: z.enum(CONFIDENCES).optional(),
+    blockingSeverity: z.enum([...SEVERITIES, 'none']).optional(),
+    retries: z.number().int().min(0).max(3).optional(),
+    inconclusiveBehavior: z.enum(['pass', 'warn', 'block']).optional(),
+    ignore: z.array(z.string().min(1)).optional(),
+    maxFileBytes: z.number().int().positive().optional(),
+    maxBundleBytes: z.number().int().positive().optional(),
+    maxFindings: z.number().int().positive().optional(),
+    protectMemory: z.boolean().optional(),
+    strictSecurityDismissals: z.boolean().optional(),
+    allowFileMutations: z.boolean().optional(),
+  })
+  .strict();
+
+export const ConfigSchema = z
+  .object({
+    version: z.literal(1),
+    backend: z.string().min(1).default('fake'),
+    reviewTypes: z.array(z.string().min(1)).optional(),
+    ignore: z.array(z.string().min(1)).optional(),
+    memoryPath: z.string().min(1).optional(),
+    // partialRecord, not record: a config may override one stage without
+    // being forced to spell out the other three.
+    stages: z.partialRecord(z.enum(STAGES), PolicyOverrideSchema).optional(),
+    cli: z
+      .object({
+        provider: z.string().min(1).optional(),
+        command: z.array(z.string()).optional(),
+        allowFileMutations: z.boolean().optional(),
+      })
+      .optional(),
+    assay: z.object({ baseUrl: z.string().optional(), sendSource: z.boolean().optional() }).optional(),
+  })
+  .strict();
+
+export type GauntletConfig = z.infer<typeof ConfigSchema>;
+export type PolicyOverride = z.infer<typeof PolicyOverrideSchema>;
+
+export function parseConfig(raw: unknown): GauntletConfig {
+  const result = ConfigSchema.safeParse(raw);
+  if (!result.success) {
+    const first = result.error.issues[0];
+    throw new ConfigError(
+      `gauntlet.json is invalid: ${first ? `${first.path.join('.') || '(root)'}: ${first.message}` : 'unknown error'}`,
+    );
+  }
+  return result.data;
+}
+
+function envOverride(env: NodeJS.ProcessEnv): PolicyOverride {
+  const out: Record<string, unknown> = {};
+  const timeout = env['GAUNTLET_TIMEOUT_MS'];
+  if (timeout !== undefined) {
+    const n = Number(timeout);
+    if (!Number.isInteger(n) || n <= 0) throw new ConfigError(`GAUNTLET_TIMEOUT_MS must be a positive integer, got "${timeout}"`);
+    out['timeoutMs'] = n;
+  }
+  const blocking = env['GAUNTLET_BLOCKING_SEVERITY'];
+  if (blocking !== undefined) out['blockingSeverity'] = blocking;
+  const minConf = env['GAUNTLET_MIN_CONFIDENCE'];
+  if (minConf !== undefined) out['minConfidence'] = minConf;
+  const inconclusive = env['GAUNTLET_INCONCLUSIVE'];
+  if (inconclusive !== undefined) out['inconclusiveBehavior'] = inconclusive;
+  const result = PolicyOverrideSchema.safeParse(out);
+  if (!result.success) {
+    const first = result.error.issues[0];
+    throw new ConfigError(
+      `environment override invalid: ${first ? `${first.path.join('.')}: ${first.message}` : 'unknown error'}`,
+    );
+  }
+  return result.data;
+}
+
+export interface ResolvePolicyOptions {
+  stage: Stage;
+  config?: GauntletConfig | undefined;
+  flags?: PolicyOverride | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+}
+
+/** Precedence: built-in defaults -> gauntlet.json -> stage override -> CLI flags -> env. */
+export function resolvePolicy(opts: ResolvePolicyOptions): StagePolicy {
+  const base = STAGE_DEFAULTS[opts.stage];
+  if (base === undefined) throw new ConfigError(`unknown stage: ${String(opts.stage)}`);
+
+  const rootLevel: PolicyOverride = {};
+  if (opts.config?.reviewTypes) rootLevel.reviewTypes = opts.config.reviewTypes;
+  if (opts.config?.ignore) rootLevel.ignore = opts.config.ignore;
+
+  const stageLevel = opts.config?.stages?.[opts.stage] ?? {};
+  const flags = opts.flags ?? {};
+  const env = opts.env ? envOverride(opts.env) : {};
+
+  return {
+    ...mergeDefined(base, rootLevel, stageLevel, flags, env),
+    stage: opts.stage,
+  };
+}
+
+/**
+ * Merge overrides left to right, ignoring keys whose value is `undefined`.
+ * A plain spread would let an explicitly-undefined key erase a default, which
+ * is how "the flag I did not pass" silently becomes "no timeout".
+ */
+function mergeDefined(base: StagePolicy, ...overrides: PolicyOverride[]): StagePolicy {
+  const out: Record<string, unknown> = { ...base };
+  for (const override of overrides) {
+    for (const [key, value] of Object.entries(override)) {
+      if (value !== undefined) out[key] = value;
+    }
+  }
+  return out as unknown as StagePolicy;
+}
+
+export function meetsConfidence(finding: Finding, min: Confidence): boolean {
+  return CONFIDENCE_RANK[finding.confidence] >= CONFIDENCE_RANK[min];
+}
+
+export function isBlocking(finding: Finding, blockingSeverity: BlockingSeverity): boolean {
+  if (blockingSeverity === 'none') return false;
+  return SEVERITY_RANK[finding.severity] >= SEVERITY_RANK[blockingSeverity];
+}
+
+export interface OutcomeInput {
+  findings: readonly Finding[];
+  invalidFindingCount: number;
+  operationalFailure: boolean;
+}
+
+export function computeReviewOutcome(input: OutcomeInput): ReviewOutcome {
+  if (input.operationalFailure) return 'inconclusive';
+  // Fail closed: a report that contained findings we could not validate is not
+  // evidence that the code is fine.
+  if (input.invalidFindingCount > 0) return 'inconclusive';
+  return input.findings.length > 0 ? 'findings' : 'clean';
+}
+
+export interface GateInput {
+  outcome: ReviewOutcome;
+  findings: readonly Finding[];
+  policy: StagePolicy;
+  launderingAttempted?: boolean;
+}
+
+export function computeGateDecision(input: GateInput): GateDecision {
+  // Valid blocking findings block regardless of what else went wrong.
+  if (input.findings.some((f) => isBlocking(f, input.policy.blockingSeverity))) return 'block';
+
+  if (input.outcome === 'inconclusive') {
+    switch (input.policy.inconclusiveBehavior) {
+      case 'block':
+        return 'block';
+      case 'warn':
+        return 'warn';
+      case 'pass':
+        return input.launderingAttempted === true ? 'warn' : 'pass';
+    }
+  }
+
+  if (input.launderingAttempted === true) return 'warn';
+  return input.findings.length > 0 ? 'warn' : 'pass';
+}

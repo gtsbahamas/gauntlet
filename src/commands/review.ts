@@ -1,0 +1,198 @@
+/**
+ * `gauntlet review --stage=<stage>`.
+ *
+ * A thin command: load config, resolve policy, assemble context, run the shared
+ * runner, write the report. All four triggers land here, which is the whole
+ * point of the design — one engine, four checkpoints.
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { buildReviewRequest } from '../core/context.js';
+import { ConfigError } from '../core/errors.js';
+import { DEFAULT_MEMORY_PATH, loadMemory, newRecordIdsInChange } from '../core/memory.js';
+import { parseConfig, resolvePolicy, type GauntletConfig, type PolicyOverride } from '../core/policy.js';
+import { runReview } from '../core/runner.js';
+import type { Report, Stage, VerdictRecord } from '../core/schema.js';
+import { FakeReviewer, type FakeFixture } from '../backends/fake.js';
+import type { Reviewer } from '../backends/types.js';
+import { exitCodeForReport, type ExitCode } from '../output/exit-codes.js';
+import { toJson } from '../output/json.js';
+import { renderTerminal } from '../output/terminal.js';
+
+export const GAUNTLET_DIR = '.gauntlet';
+export const CONFIG_FILE = 'gauntlet.json';
+
+export function loadConfig(repoRoot: string): GauntletConfig | undefined {
+  const file = path.join(repoRoot, CONFIG_FILE);
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new ConfigError(`${CONFIG_FILE} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return parseConfig(parsed);
+}
+
+export interface ReviewOptions {
+  repoRoot: string;
+  stage: Stage;
+  backend?: string;
+  fixture?: FakeFixture;
+  /** Injected reviewer; used by tests and by callers that already built one. */
+  reviewer?: Reviewer;
+  explicitFiles?: string[];
+  baseRef?: string;
+  flags?: PolicyOverride;
+  env?: NodeJS.ProcessEnv;
+  config?: GauntletConfig | undefined;
+  memoryPath?: string;
+  writeReport?: boolean;
+  now?: () => Date;
+  reportId?: string;
+  reviewerRunId?: string;
+}
+
+export interface ReviewResult {
+  report: Report;
+  exitCode: ExitCode;
+  terminal: string;
+  json: string;
+  reportPath?: string;
+}
+
+function selectReviewer(opts: ReviewOptions, config: GauntletConfig | undefined): Reviewer {
+  if (opts.reviewer) return opts.reviewer;
+  const name = opts.backend ?? config?.backend ?? 'fake';
+  if (name === 'fake') {
+    return new FakeReviewer(opts.fixture !== undefined ? { fixture: opts.fixture } : {});
+  }
+  if (name === 'cli' || name === 'assay') {
+    throw new ConfigError(
+      `backend "${name}" is declared in the roadmap but not implemented in this build; use "fake" or supply a reviewer`,
+    );
+  }
+  throw new ConfigError(`unknown backend "${name}"`);
+}
+
+/**
+ * Which memory records did the change under review introduce? Answering "we
+ * cannot tell" (null) is a real answer: the runner then reports that same-change
+ * dismissal protection is inactive instead of pretending it is on.
+ */
+function memoryRecordsAddedByChange(
+  repoRoot: string,
+  memoryFile: string,
+  baseRef: string | undefined,
+): ReadonlySet<string> | null {
+  if (baseRef === undefined) return null;
+
+  // Distinguish "that ref does not exist here" (we cannot verify anything, and
+  // must say so) from "the ref exists but had no memory file yet" (every record
+  // really is new to this change).
+  try {
+    execFileSync('git', ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return null;
+  }
+
+  const rel = path.relative(repoRoot, memoryFile).split(path.sep).join('/');
+  let baseContent: string;
+  try {
+    baseContent = execFileSync('git', ['-C', repoRoot, 'show', `${baseRef}:${rel}`], {
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    baseContent = '';
+  }
+  let headContent: string;
+  try {
+    headContent = fs.readFileSync(memoryFile, 'utf8');
+  } catch {
+    return new Set<string>();
+  }
+  return newRecordIdsInChange(baseContent, headContent);
+}
+
+export async function review(opts: ReviewOptions): Promise<ReviewResult> {
+  const repoRoot = path.resolve(opts.repoRoot);
+  const config = opts.config ?? loadConfig(repoRoot);
+  const policy = resolvePolicy({
+    stage: opts.stage,
+    config,
+    flags: opts.flags,
+    env: opts.env,
+  });
+
+  const memoryFile = path.resolve(repoRoot, opts.memoryPath ?? config?.memoryPath ?? DEFAULT_MEMORY_PATH);
+  const { records, warnings: memoryWarnings } = loadMemory(memoryFile);
+
+  const reviewer = selectReviewer(opts, config);
+
+  const request = buildReviewRequest({
+    repoRoot,
+    stage: opts.stage,
+    policy,
+    reviewerRunId: opts.reviewerRunId ?? randomUUID(),
+    ...(opts.explicitFiles ? { explicitFiles: opts.explicitFiles } : {}),
+    ...(opts.baseRef ? { baseRef: opts.baseRef } : {}),
+    relevantVerdicts: relevantVerdicts(records),
+  });
+
+  // The branch stage protects memory even when the file list was supplied
+  // explicitly, so the base ref is resolved independently of how scope was built.
+  const protectionBase =
+    request.scope.baseRef ?? (opts.stage === 'branch' ? (opts.baseRef ?? 'origin/main') : undefined);
+  const newRecordIds = policy.protectMemory
+    ? memoryRecordsAddedByChange(repoRoot, memoryFile, protectionBase)
+    : null;
+
+  const report = await runReview({
+    request,
+    reviewer,
+    policy,
+    memoryRecords: records,
+    memoryWarnings,
+    newRecordIds,
+    ...(opts.now ? { now: opts.now } : {}),
+    ...(opts.reportId ? { reportId: opts.reportId } : {}),
+  });
+
+  const json = toJson(report);
+  const result: ReviewResult = {
+    report,
+    exitCode: exitCodeForReport(report, policy),
+    terminal: renderTerminal(report),
+    json,
+  };
+
+  if (opts.writeReport !== false) {
+    // The only place Gauntlet is allowed to write.
+    const dir = path.join(repoRoot, GAUNTLET_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    const reportPath = path.join(dir, 'last-report.json');
+    fs.writeFileSync(reportPath, `${json}\n`, 'utf8');
+    result.reportPath = reportPath;
+  }
+
+  return result;
+}
+
+/** Dismissal context handed to the reviewer so it stops re-deriving rejected findings. */
+function relevantVerdicts(records: readonly VerdictRecord[]): VerdictRecord[] {
+  return records
+    .filter((r) => r.verdict === 'dismissed' || r.verdict === 'accepted-risk')
+    .slice(-50);
+}

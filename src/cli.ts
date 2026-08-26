@@ -1,0 +1,233 @@
+#!/usr/bin/env node
+/**
+ * The CLI. Deliberately dependency-free argument parsing: this binary runs in a
+ * pre-commit hook on someone else's machine, and every dependency is a way for
+ * that to fail at the worst moment.
+ *
+ * `runCli` returns its output instead of printing it, so the whole surface is
+ * testable without spawning a process.
+ */
+import path from 'node:path';
+import { ConfigError, GauntletError, EXIT_INVALID_USAGE, type ExitCode } from './core/errors.js';
+import { STAGES, type Stage } from './core/schema.js';
+import type { PolicyOverride } from './core/policy.js';
+import { review } from './commands/review.js';
+import { dismiss } from './commands/dismiss.js';
+import { FAKE_FIXTURES, type FakeFixture } from './backends/fake.js';
+import { renderTerminal } from './output/terminal.js';
+
+export interface CliResult {
+  exitCode: ExitCode;
+  stdout: string;
+  stderr: string;
+}
+
+const USAGE = `gauntlet - one review engine, four checkpoints
+
+Usage:
+  gauntlet review --stage=<stop-hook|pre-commit|branch|project> [options]
+  gauntlet dismiss <finding-id> --reason "<why>" [options]
+  gauntlet --help | --version
+
+Review options:
+  --stage=<stage>          required; which checkpoint's scope and policy to use
+  --repo=<path>            repository root (default: cwd)
+  --backend=<name>         reviewer backend (default: gauntlet.json, else "fake")
+  --fixture=<name>         fake-backend fixture, for testing the pipeline
+  --base=<ref>             base ref for the branch stage (default: origin/main)
+  --file=<path>            review these files explicitly (repeatable)
+  --timeout-ms=<n>         override the stage timeout
+  --blocking=<severity>    critical|high|medium|low|info|none
+  --min-confidence=<c>     high|medium|low
+  --inconclusive=<b>       pass|warn|block
+  --json                   print the JSON report instead of terminal output
+  --verbose                show snippets and every warning
+  --no-write               do not write .gauntlet/last-report.json
+
+Dismiss options:
+  --reason=<text>          required; recorded verbatim and shown to future reviews
+  --verdict=<v>            dismissed|accepted-risk|fixed|reopened|stale (default: dismissed)
+  --scope=<s>              repository|path|rule|occurrence (default: repository)
+  --path=<p>               required for --scope=path
+  --rule=<id>              required for --scope=rule
+  --occurrence=<id>        required for --scope=occurrence
+  --expires=<iso8601>      the verdict stops applying after this time
+
+Exit codes:
+  0 clean or non-blocking   1 blocking findings   2 inconclusive   3 bad invocation`;
+
+interface ParsedArgs {
+  command: string | undefined;
+  positionals: string[];
+  flags: Map<string, string | true>;
+  repeated: Map<string, string[]>;
+}
+
+function parseArgs(argv: readonly string[]): ParsedArgs {
+  const flags = new Map<string, string | true>();
+  const repeated = new Map<string, string[]>();
+  const positionals: string[] = [];
+
+  for (const arg of argv) {
+    if (!arg.startsWith('--')) {
+      positionals.push(arg);
+      continue;
+    }
+    const body = arg.slice(2);
+    const eq = body.indexOf('=');
+    const key = eq === -1 ? body : body.slice(0, eq);
+    const value: string | true = eq === -1 ? true : body.slice(eq + 1);
+    flags.set(key, value);
+    if (typeof value === 'string') {
+      const list = repeated.get(key) ?? [];
+      list.push(value);
+      repeated.set(key, list);
+    }
+  }
+
+  const command = positionals.shift();
+  return { command, positionals, flags, repeated };
+}
+
+function stringFlag(args: ParsedArgs, name: string): string | undefined {
+  const value = args.flags.get(name);
+  if (value === undefined) return undefined;
+  if (value === true) throw new ConfigError(`--${name} requires a value (use --${name}=<value>)`);
+  return value;
+}
+
+function intFlag(args: ParsedArgs, name: string): number | undefined {
+  const raw = stringFlag(args, name);
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) throw new ConfigError(`--${name} must be a positive integer, got "${raw}"`);
+  return n;
+}
+
+function policyFlags(args: ParsedArgs): PolicyOverride {
+  const out: Record<string, unknown> = {};
+  const timeout = intFlag(args, 'timeout-ms');
+  if (timeout !== undefined) out['timeoutMs'] = timeout;
+  const blocking = stringFlag(args, 'blocking');
+  if (blocking !== undefined) out['blockingSeverity'] = blocking;
+  const minConfidence = stringFlag(args, 'min-confidence');
+  if (minConfidence !== undefined) out['minConfidence'] = minConfidence;
+  const inconclusive = stringFlag(args, 'inconclusive');
+  if (inconclusive !== undefined) out['inconclusiveBehavior'] = inconclusive;
+  return out as PolicyOverride;
+}
+
+async function runReviewCommand(args: ParsedArgs, env: NodeJS.ProcessEnv, cwd: string): Promise<CliResult> {
+  const stage = stringFlag(args, 'stage');
+  if (stage === undefined) {
+    throw new ConfigError(`--stage is required; expected one of ${STAGES.join(', ')}`);
+  }
+  if (!(STAGES as readonly string[]).includes(stage)) {
+    throw new ConfigError(`unknown stage "${stage}"; expected one of ${STAGES.join(', ')}`);
+  }
+
+  const fixture = stringFlag(args, 'fixture');
+  if (fixture !== undefined && !(FAKE_FIXTURES as readonly string[]).includes(fixture)) {
+    throw new ConfigError(`unknown fixture "${fixture}"; expected one of ${FAKE_FIXTURES.join(', ')}`);
+  }
+
+  const files = args.repeated.get('file');
+  const result = await review({
+    repoRoot: path.resolve(cwd, stringFlag(args, 'repo') ?? '.'),
+    stage: stage as Stage,
+    ...(stringFlag(args, 'backend') !== undefined ? { backend: stringFlag(args, 'backend')! } : {}),
+    ...(fixture !== undefined ? { fixture: fixture as FakeFixture } : {}),
+    ...(stringFlag(args, 'base') !== undefined ? { baseRef: stringFlag(args, 'base')! } : {}),
+    ...(files && files.length > 0 ? { explicitFiles: files } : {}),
+    flags: policyFlags(args),
+    env,
+    writeReport: args.flags.get('no-write') === undefined,
+  });
+
+  const stdout =
+    args.flags.get('json') !== undefined
+      ? result.json
+      : renderTerminal(result.report, { verbose: args.flags.get('verbose') !== undefined });
+
+  return { exitCode: result.exitCode, stdout, stderr: '' };
+}
+
+function runDismissCommand(args: ParsedArgs, cwd: string): CliResult {
+  const findingId = args.positionals[0];
+  if (findingId === undefined) throw new ConfigError('usage: gauntlet dismiss <finding-id> --reason "<why>"');
+  const reason = stringFlag(args, 'reason');
+  if (reason === undefined) throw new ConfigError('--reason is required');
+
+  const { record, memoryPath } = dismiss({
+    repoRoot: path.resolve(cwd, stringFlag(args, 'repo') ?? '.'),
+    findingId,
+    reason,
+    ...(stringFlag(args, 'verdict') !== undefined
+      ? { verdict: stringFlag(args, 'verdict') as (typeof record)['verdict'] }
+      : {}),
+    ...(stringFlag(args, 'scope') !== undefined
+      ? { scope: stringFlag(args, 'scope') as (typeof record)['scope'] }
+      : {}),
+    ...(stringFlag(args, 'path') !== undefined ? { path: stringFlag(args, 'path')! } : {}),
+    ...(stringFlag(args, 'rule') !== undefined ? { ruleId: stringFlag(args, 'rule')! } : {}),
+    ...(stringFlag(args, 'occurrence') !== undefined ? { occurrenceId: stringFlag(args, 'occurrence')! } : {}),
+    ...(stringFlag(args, 'expires') !== undefined ? { expiresAt: stringFlag(args, 'expires')! } : {}),
+    ...(stringFlag(args, 'stage') !== undefined ? { stage: stringFlag(args, 'stage')! } : {}),
+  });
+
+  return {
+    exitCode: 0,
+    stdout: `recorded ${record.verdict} for ${record.findingId} (${record.scope}) in ${memoryPath}`,
+    stderr: '',
+  };
+}
+
+export async function runCli(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+): Promise<CliResult> {
+  const args = parseArgs(argv);
+
+  try {
+    if (args.flags.has('help') || args.command === 'help' || args.command === undefined) {
+      return { exitCode: args.command === undefined && !args.flags.has('help') ? EXIT_INVALID_USAGE : 0, stdout: USAGE, stderr: '' };
+    }
+    if (args.flags.has('version')) {
+      return { exitCode: 0, stdout: '0.1.0', stderr: '' };
+    }
+
+    switch (args.command) {
+      case 'review':
+        return await runReviewCommand(args, env, cwd);
+      case 'dismiss':
+        return runDismissCommand(args, cwd);
+      case 'init':
+      case 'doctor':
+        throw new ConfigError(`"gauntlet ${args.command}" is not implemented in this build`);
+      default:
+        throw new ConfigError(`unknown command "${args.command}"\n\n${USAGE}`);
+    }
+  } catch (err) {
+    if (err instanceof GauntletError) {
+      return { exitCode: err.exitCode, stdout: '', stderr: `gauntlet: ${err.message}` };
+    }
+    return {
+      exitCode: 2,
+      stdout: '',
+      stderr: `gauntlet: unexpected failure: ${err instanceof Error ? err.stack ?? err.message : String(err)}`,
+    };
+  }
+}
+
+/* c8 ignore start - process wiring, exercised by the binary not by unit tests */
+const invokedDirectly =
+  process.argv[1] !== undefined && import.meta.url === `file://${path.resolve(process.argv[1])}`;
+
+if (invokedDirectly) {
+  const result = await runCli(process.argv.slice(2));
+  if (result.stdout !== '') process.stdout.write(`${result.stdout}\n`);
+  if (result.stderr !== '') process.stderr.write(`${result.stderr}\n`);
+  process.exit(result.exitCode);
+}
+/* c8 ignore stop */

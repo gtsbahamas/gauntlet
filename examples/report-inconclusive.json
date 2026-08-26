@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "reportId": "4b697925-e0d1-4bd9-a035-c1c4802948f8",
+  "stage": "pre-commit",
+  "backend": "fake",
+  "startedAt": "2026-08-26T03:49:37.607Z",
+  "durationMs": 2,
+  "reviewOutcome": "inconclusive",
+  "gateDecision": "block",
+  "findings": [
+    {
+      "ruleId": "llm/quality-general",
+      "type": "quality",
+      "severity": "medium",
+      "title": "Unchecked value flows into a branch",
+      "claim": "The value read here is used without a guard, so an empty input reaches the branch below.",
+      "evidence": {
+        "file": "src/core/identity.ts",
+        "startLine": 1,
+        "endLine": 2,
+        "snippet": "/**\n * Finding identity — the piece the whole product rests on."
+      },
+      "suggestion": "Guard the value before the branch, or make the empty case explicit.",
+      "confidence": "high",
+      "schemaVersion": 1,
+      "id": "f_cca70a8772ec540e",
+      "occurrenceId": "o_d3ba82c48d1da098",
+      "evidenceStatus": "exact",
+      "provenance": {
+        "backend": "fake",
+        "reviewerRunId": "092c78ad-14c5-4c54-b3b0-7d711b4b0f3a"
+      }
+    }
+  ],
+  "suppressedFindingCount": 0,
+  "invalidFindingCount": 1,
+  "warnings": [
+    "discarded unverifiable finding \"Unchecked value flows into a branch\": evidence cites a file that is not in the review bundle: src/hallucinated.ts"
+  ],
+  "errors": []
+}

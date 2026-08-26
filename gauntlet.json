@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "backend": "fake",
+  "reviewTypes": ["quality", "security"],
+  "ignore": [
+    "node_modules/**",
+    "dist/**",
+    "coverage/**",
+    ".git/**",
+    ".gauntlet/**",
+    "**/*.lock",
+    "package-lock.json"
+  ],
+  "stages": {
+    "stop-hook": { "blockingSeverity": "critical", "inconclusiveBehavior": "warn" },
+    "pre-commit": { "blockingSeverity": "high", "inconclusiveBehavior": "block" },
+    "branch": { "blockingSeverity": "high", "inconclusiveBehavior": "block", "protectMemory": true },
+    "project": { "blockingSeverity": "none", "inconclusiveBehavior": "warn" }
+  }
+}

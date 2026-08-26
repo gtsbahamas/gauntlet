@@ -1,0 +1,55 @@
+/** Public API. The JSON report is the contract; these exports are the library form of it. */
+export * from './core/schema.js';
+export * from './core/errors.js';
+export { extractPayload, validateRawReport } from './core/contract.js';
+export type { ExtractionResult, ContractValidation } from './core/contract.js';
+export { validateEvidence } from './core/evidence.js';
+export type { EvidenceResult } from './core/evidence.js';
+export { computeIdentity, findStructuralAnchor, normalizeRuleFamily, snippetAnchor } from './core/identity.js';
+export type { Identity, IdentityConfidence, IdentityInput } from './core/identity.js';
+export {
+  DEFAULT_MEMORY_PATH,
+  appendVerdict,
+  applyMemory,
+  loadMemory,
+  newRecordIdsInChange,
+} from './core/memory.js';
+export type { ApplyMemoryOptions, MemoryResult, SuppressedFinding } from './core/memory.js';
+export {
+  buildBundle,
+  buildReviewRequest,
+  CONTRACT_INSTRUCTIONS,
+  isIgnored,
+  normalizeRepoPath,
+  PROMPT_INJECTION_GUARD_RULES,
+  redact,
+  resolveScope,
+  walkRepository,
+} from './core/context.js';
+export type { BundleFile, ReviewBundle, ReviewRequest, ScopeKind } from './core/context.js';
+export {
+  computeGateDecision,
+  computeReviewOutcome,
+  ConfigSchema,
+  DEFAULT_IGNORE,
+  isBlocking,
+  meetsConfidence,
+  parseConfig,
+  resolvePolicy,
+  STAGE_DEFAULTS,
+} from './core/policy.js';
+export type { GauntletConfig, PolicyOverride, StagePolicy } from './core/policy.js';
+export { runReview } from './core/runner.js';
+export type { RunOptions } from './core/runner.js';
+export { FakeReviewer, FAKE_FIXTURES } from './backends/fake.js';
+export type { FakeFixture, FakeReviewerOptions } from './backends/fake.js';
+export { isRepairable } from './backends/types.js';
+export type { RawOutput, RepairableReviewer, Reviewer } from './backends/types.js';
+export { review, loadConfig } from './commands/review.js';
+export type { ReviewOptions, ReviewResult } from './commands/review.js';
+export { dismiss } from './commands/dismiss.js';
+export type { DismissOptions } from './commands/dismiss.js';
+export { exitCodeForReport } from './output/exit-codes.js';
+export { toJson } from './output/json.js';
+export { renderTerminal } from './output/terminal.js';
+export { runCli } from './cli.js';

@@ -1,0 +1,172 @@
+/**
+ * Finding identity — the piece the whole product rests on.
+ *
+ * We never hash the reviewer's prose. The same model phrases the same issue
+ * differently on every run, so a prose-derived fingerprint does not reproduce,
+ * which means memory misses, which means the cross-checkpoint nagging that
+ * Gauntlet exists to kill comes straight back.
+ *
+ * Two levels:
+ *   id           the logical issue. No line numbers, no prose. Survives inserted
+ *                lines, reformatting, renamed files and moved functions.
+ *   occurrenceId this instance of it: logical id + current path + current range.
+ *                Two copies of the same defect are one logical finding with two
+ *                occurrences.
+ *
+ * Identity confidence degrades explicitly rather than silently:
+ *   high    structural anchor found: path-free identity (survives file rename)
+ *   medium  no structural anchor: path joins the identity (documented fallback)
+ *   low     no anchor and a thin snippet: location joins it too, so a weak
+ *           identity creates a NEW finding instead of inheriting someone else's
+ *           dismissal.
+ */
+import { createHash } from 'node:crypto';
+import type { Evidence } from './schema.js';
+
+export type IdentityConfidence = 'high' | 'medium' | 'low';
+
+export interface Identity {
+  id: string;
+  occurrenceId: string;
+  ruleFamily: string;
+  structuralAnchor: string | null;
+  confidence: IdentityConfidence;
+}
+
+export interface IdentityInput {
+  type: string;
+  ruleId?: string | undefined;
+  evidence: Evidence;
+  fileContent?: string | undefined;
+}
+
+const MIN_STRONG_ANCHOR_CHARS = 24;
+
+function hash(parts: string[]): string {
+  const h = createHash('sha256');
+  for (const p of parts) {
+    h.update(p);
+    h.update(' ');
+  }
+  return h.digest('hex').slice(0, 16);
+}
+
+export function normalizeRuleFamily(type: string, ruleId?: string): string {
+  if (ruleId && ruleId.trim() !== '') {
+    return ruleId.trim().toLowerCase().replace(/\s+/g, '-');
+  }
+  const t = type
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `llm/${t === '' ? 'general' : t}-general`;
+}
+
+/**
+ * Collapse the snippet to one whitespace-normalized line. Collapsing across
+ * newlines is deliberate: reflowing an argument list across three lines is a
+ * formatting change, not a different defect.
+ */
+export function snippetAnchor(snippet: string): string {
+  return snippet
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l !== '')
+    .join(' ')
+    .toLowerCase();
+}
+
+const DECL_PATTERNS: RegExp[] = [
+  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+\*?([A-Za-z_$][\w$]*)/,
+  /^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function|\(|[A-Za-z_$][\w$]*\s*=>)/,
+  /^\s*(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/,
+  /^\s*(?:public|private|protected|static|async|\s)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{\s*$/,
+  /^\s*def\s+([A-Za-z_][\w]*)\s*\(/,
+  /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)\s*\(/,
+  /^\s*(?:pub\s+)?fn\s+([A-Za-z_][\w]*)\s*[(<]/,
+];
+
+const CONTAINER_PATTERNS: RegExp[] = [
+  /^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/,
+  /^\s*(?:pub\s+)?(?:struct|impl|trait)\s+([A-Za-z_$][\w$]*)/,
+  /^\s*type\s+([A-Za-z_$][\w$]*)\s+struct\b/,
+];
+
+const CONTROL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'do']);
+
+/**
+ * Nearest enclosing declaration at or above `line`, qualified by its container
+ * when one is found further up. Text-based on purpose: a real AST for every
+ * language Gauntlet might review is not a v1 dependency budget.
+ */
+export function findStructuralAnchor(content: string, line: number): string | null {
+  const lines = content.split('\n');
+  const from = Math.min(Math.max(line, 1), lines.length) - 1;
+
+  let symbol: string | null = null;
+  let symbolIndex = -1;
+  for (let i = from; i >= 0 && symbol === null; i--) {
+    const text = lines[i]!;
+    for (const re of DECL_PATTERNS) {
+      const m = re.exec(text);
+      if (m?.[1] !== undefined && !CONTROL_KEYWORDS.has(m[1])) {
+        symbol = m[1];
+        symbolIndex = i;
+        break;
+      }
+    }
+  }
+  if (symbol === null) return null;
+
+  for (let i = symbolIndex - 1; i >= 0; i--) {
+    const text = lines[i]!;
+    for (const re of CONTAINER_PATTERNS) {
+      const m = re.exec(text);
+      if (m?.[1] !== undefined && m[1] !== symbol) return `${m[1]}.${symbol}`;
+    }
+  }
+  return symbol;
+}
+
+export function computeIdentity(input: IdentityInput): Identity {
+  const ruleFamily = normalizeRuleFamily(input.type, input.ruleId);
+  const anchor = snippetAnchor(input.evidence.snippet);
+  const structural =
+    input.fileContent !== undefined
+      ? findStructuralAnchor(input.fileContent, input.evidence.startLine)
+      : null;
+
+  let confidence: IdentityConfidence;
+  let parts: string[];
+
+  if (structural !== null) {
+    confidence = 'high';
+    parts = ['v1', ruleFamily, `sym:${structural}`, `snip:${anchor}`];
+  } else if (anchor.length >= MIN_STRONG_ANCHOR_CHARS) {
+    confidence = 'medium';
+    parts = ['v1', ruleFamily, `path:${input.evidence.file}`, `snip:${anchor}`];
+  } else {
+    // Too thin to be sure this is "the same issue" as anything else. Pin it to
+    // its location so it becomes a new finding rather than inheriting a verdict.
+    confidence = 'low';
+    parts = [
+      'v1',
+      ruleFamily,
+      `path:${input.evidence.file}`,
+      `snip:${anchor}`,
+      `loc:${input.evidence.startLine}-${input.evidence.endLine}`,
+    ];
+  }
+
+  const id = `f_${hash(parts)}`;
+  const occurrenceId = `o_${hash([
+    id,
+    input.evidence.file,
+    String(input.evidence.startLine),
+    String(input.evidence.endLine),
+  ])}`;
+
+  return { id, occurrenceId, ruleFamily, structuralAnchor: structural, confidence };
+}
