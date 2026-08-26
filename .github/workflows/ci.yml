@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# CI is somebody else's machine. Telemetry is already off by default, but
+# saying so here means a future default flip cannot quietly turn this repo's
+# own CI into a reporter.
+env:
+  GAUNTLET_TELEMETRY: '0'
+
 jobs:
   build:
     name: typecheck, test, build
@@ -23,6 +29,51 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+      # The README claims telemetry-off makes zero outbound calls. A claim like
+      # that rots the first time someone adds a fetch for a good reason, so it
+      # is measured here rather than believed. The script also fails if its own
+      # control run records nothing — a broken probe and a silent tool look
+      # identical, and only one of them is acceptable.
+      - name: prove telemetry-off is actually silent
+        run: npm run prove:silence
+
+      # Install the real tarball the way a user would. Everything above this
+      # line runs the sources; none of it would have caught a binary that does
+      # nothing once npm has symlinked it into node_modules/.bin — which is
+      # exactly the shape of bug that reaches every user but no author.
+      - name: prove the packed binary actually runs
+        run: |
+          set -e
+          npm pack
+          TARBALL="$(ls gauntlet-review-*.tgz)"
+          WORK="$(mktemp -d)"
+          mv "$TARBALL" "$WORK/"
+          cd "$WORK"
+          npm init -y > /dev/null
+          npm install "./$TARBALL" > /dev/null
+          VERSION="$(./node_modules/.bin/gauntlet --version)"
+          if [ -z "$VERSION" ]; then
+            echo "::error::the installed binary printed nothing for --version"
+            exit 1
+          fi
+          echo "installed binary reports $VERSION"
+          mkdir empty && cd empty
+          # A bare directory is legitimately misconfigured, so doctor exits 3.
+          # What is being proved here is that it RUNS and reports — the exit
+          # code is the diagnosis, not a failure of this step.
+          set +e
+          ../node_modules/.bin/gauntlet doctor | tee /tmp/doctor.txt
+          set -e
+          if [ ! -s /tmp/doctor.txt ]; then
+            echo "::error::doctor printed nothing from an installed binary"
+            exit 1
+          fi
+          if [ -e .gauntlet ]; then
+            echo "::error::doctor left .gauntlet/ behind in a directory it was only inspecting"
+            exit 1
+          fi
+          grep -q 'telemetry' /tmp/doctor.txt || { echo "::error::doctor does not report telemetry state"; exit 1; }
 
   dogfood:
     name: gauntlet reviews gauntlet (all four stages)

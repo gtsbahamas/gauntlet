@@ -24,6 +24,7 @@ import {
   HOSTED_MIN_TIMEOUT_MS,
   HOSTED_VERIFY_PATH,
 } from '../backends/assay.js';
+import { telemetryDecision, type TelemetryEnv } from '../core/signal.js';
 import { CLAUDE_SETTINGS_PATH } from './init.js';
 import { CONFIG_FILE, GAUNTLET_DIR } from './review.js';
 import { PRE_COMMIT_HOOK_PATH } from '../triggers/precommit.js';
@@ -43,6 +44,8 @@ export interface DoctorOptions {
   /** Injectable for tests: does this binary exist on PATH? */
   which?: (binary: string) => string | null;
   nodeVersion?: string;
+  /** Injectable telemetry state location, so tests never read a real home dir. */
+  telemetry?: TelemetryEnv;
 }
 
 export interface DoctorResult {
@@ -354,10 +357,22 @@ function checkMemory(repoRoot: string, config: GauntletConfig | undefined): Chec
 function checkWritable(repoRoot: string): Check {
   const dir = path.join(repoRoot, GAUNTLET_DIR);
   const probe = path.join(dir, `.write-probe-${process.pid}`);
+  // Whether we are the ones creating it decides whether we clean up. `doctor`
+  // is the first thing people run — often via npx, in a directory they are only
+  // looking at — and a diagnostic that leaves a directory behind is a
+  // diagnostic that changed what it was measuring.
+  const preexisting = fs.existsSync(dir);
   try {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(probe, 'probe', 'utf8');
     fs.unlinkSync(probe);
+    if (!preexisting) {
+      try {
+        fs.rmdirSync(dir);
+      } catch {
+        /* something else put a file here between the probe and now; leave it */
+      }
+    }
     return { name: `${GAUNTLET_DIR}/ writable`, status: 'ok', detail: dir };
   } catch (err) {
     return {
@@ -381,6 +396,33 @@ function checkStages(config: GauntletConfig | undefined): Check {
   return { name: 'stages', status: 'ok', detail: `blocking severity — ${blocking.join(', ')}` };
 }
 
+/**
+ * Telemetry, reported the same way credentials are: the state, never the value.
+ * The install id is not a secret, but doctor output is meant to be safe to paste
+ * into an issue, and an identifier that links a paste to a stream of events is
+ * exactly the thing that should not be in it. `gauntlet telemetry status` prints
+ * the id, because that is a command you run for yourself.
+ */
+function checkTelemetry(config: GauntletConfig | undefined, opts: TelemetryEnv): Check {
+  const decision = telemetryDecision(config?.telemetry, opts);
+  if (!decision.enabled) {
+    const detail: Record<string, string> = {
+      'do-not-track': 'off — DO_NOT_TRACK is set here',
+      'env-off': 'off — GAUNTLET_TELEMETRY is set to off here',
+      'repo-forbids': 'off — this repository sets telemetry.allowed: false',
+      'not-opted-in': 'off (the default) — nothing is sent and no install id exists',
+    };
+    return { name: 'telemetry', status: 'ok', detail: detail[decision.reason] ?? 'off' };
+  }
+  return {
+    name: 'telemetry',
+    status: 'ok',
+    detail:
+      `ON — counts only, to ${decision.endpoint}. ` +
+      `Run \`gauntlet telemetry status\` to see the id and every field; \`gauntlet telemetry off\` to stop.`,
+  };
+}
+
 const ICON: Record<CheckStatus, string> = { ok: 'ok  ', warn: 'warn', fail: 'FAIL', unknown: '????' };
 
 export function doctor(opts: DoctorOptions): DoctorResult {
@@ -399,6 +441,7 @@ export function doctor(opts: DoctorOptions): DoctorResult {
   checks.push(...checkHooks(repoRoot));
   checks.push(checkMemory(repoRoot, config));
   checks.push(checkWritable(repoRoot));
+  checks.push(checkTelemetry(config, { env, ...(opts.telemetry ?? {}) }));
 
   const failed = checks.filter((c) => c.status === 'fail');
   const warned = checks.filter((c) => c.status === 'warn');

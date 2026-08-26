@@ -9,10 +9,19 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ConfigError, GauntletError, EXIT_INVALID_USAGE, type ExitCode } from './core/errors.js';
 import { STAGES, type Stage } from './core/schema.js';
 import type { PolicyOverride } from './core/policy.js';
-import { review } from './commands/review.js';
+import { VERSION } from './core/version.js';
+import {
+  disableTelemetry,
+  enableTelemetry,
+  signalDismissal,
+  telemetryStatus,
+  type SendOptions,
+} from './core/signal.js';
+import { loadConfig, review } from './commands/review.js';
 import { dismiss } from './commands/dismiss.js';
 import { init } from './commands/init.js';
 import { doctor } from './commands/doctor.js';
@@ -35,6 +44,7 @@ Usage:
   gauntlet stop-hook [--repo=<path>]
   gauntlet init [--force] [--dry-run] [--backend=<name>]
   gauntlet doctor [--repo=<path>]
+  gauntlet telemetry <on|off|status>
   gauntlet --help | --version
 
 Review options:
@@ -66,6 +76,11 @@ Dismiss options:
   --rule=<id>              required for --scope=rule
   --occurrence=<id>        required for --scope=occurrence
   --expires=<iso8601>      the verdict stops applying after this time
+
+Telemetry:
+  Off by default. Nothing is sent, no identifier is created, no file is written
+  until you run \`gauntlet telemetry on\`. \`gauntlet telemetry status\` prints
+  every field that would be sent and where the local copy of it is kept.
 
 Exit codes:
   0 clean or non-blocking   1 blocking findings   2 inconclusive   3 bad invocation`;
@@ -170,7 +185,12 @@ function policyFlags(args: ParsedArgs): PolicyOverride {
   return out as PolicyOverride;
 }
 
-async function runReviewCommand(args: ParsedArgs, env: NodeJS.ProcessEnv, cwd: string): Promise<CliResult> {
+async function runReviewCommand(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  signal: SendOptions | undefined,
+): Promise<CliResult> {
   const stage = stringFlag(args, 'stage');
   if (stage === undefined) {
     throw new ConfigError(`--stage is required; expected one of ${STAGES.join(', ')}`);
@@ -195,6 +215,7 @@ async function runReviewCommand(args: ParsedArgs, env: NodeJS.ProcessEnv, cwd: s
     flags: policyFlags(args),
     env,
     writeReport: args.flags.get('no-write') === undefined,
+    ...(signal ? { signal } : {}),
   });
 
   const format = resolveFormat(args);
@@ -271,14 +292,26 @@ async function runStopHookCommand(
   return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }
 
-function runDismissCommand(args: ParsedArgs, cwd: string): CliResult {
+/**
+ * The dismissal signal is emitted here rather than inside `dismiss()` on
+ * purpose. `dismiss()` is the primitive that appends a record; this is the
+ * human typing "no, I've decided about this one". The ordinal we care about
+ * counts the second kind of event, so it is counted where that event happens.
+ */
+async function runDismissCommand(
+  args: ParsedArgs,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  signal: SendOptions | undefined,
+): Promise<CliResult> {
   const findingId = args.positionals[0];
   if (findingId === undefined) throw new ConfigError('usage: gauntlet dismiss <finding-id> --reason "<why>"');
   const reason = stringFlag(args, 'reason');
   if (reason === undefined) throw new ConfigError('--reason is required');
 
+  const repoRoot = path.resolve(cwd, stringFlag(args, 'repo') ?? '.');
   const { record, memoryPath } = dismiss({
-    repoRoot: path.resolve(cwd, stringFlag(args, 'repo') ?? '.'),
+    repoRoot,
     findingId,
     reason,
     ...(stringFlag(args, 'verdict') !== undefined
@@ -294,6 +327,21 @@ function runDismissCommand(args: ParsedArgs, cwd: string): CliResult {
     ...(stringFlag(args, 'stage') !== undefined ? { stage: stringFlag(args, 'stage')! } : {}),
   });
 
+  // A config that cannot be read must not cost the user their dismissal: the
+  // record is already on disk, and the only thing `telemetry.allowed` gates is
+  // whether we say anything about it.
+  let telemetryConfig;
+  try {
+    telemetryConfig = loadConfig(repoRoot)?.telemetry;
+  } catch {
+    telemetryConfig = undefined;
+  }
+  await signalDismissal(
+    { verdict: record.verdict, scope: record.scope, stage: record.stage },
+    telemetryConfig,
+    { env, ...(signal ?? {}) },
+  );
+
   return {
     exitCode: 0,
     stdout: `recorded ${record.verdict} for ${record.findingId} (${record.scope}) in ${memoryPath}`,
@@ -301,27 +349,78 @@ function runDismissCommand(args: ParsedArgs, cwd: string): CliResult {
   };
 }
 
+function runTelemetryCommand(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  signal: SendOptions | undefined,
+): CliResult {
+  const action = args.positionals[0] ?? 'status';
+  let config;
+  try {
+    config = loadConfig(path.resolve(cwd, stringFlag(args, 'repo') ?? '.'))?.telemetry;
+  } catch {
+    config = undefined;
+  }
+  const opts = { env, ...(signal ?? {}) };
+
+  switch (action) {
+    case 'on': {
+      const result = enableTelemetry(opts);
+      return {
+        exitCode: 0,
+        stdout: `${
+          result.changed ? 'Telemetry is on.' : 'Telemetry was already on.'
+        }\n\n${telemetryStatus(config, opts)}`,
+        stderr: '',
+      };
+    }
+    case 'off': {
+      const result = disableTelemetry(opts);
+      return {
+        exitCode: 0,
+        stdout: `${
+          result.changed
+            ? 'Telemetry is off. The install id and its counters were deleted, not parked.'
+            : 'Telemetry was already off.'
+        }\n\n${telemetryStatus(config, opts)}`,
+        stderr: '',
+      };
+    }
+    case 'status':
+      return { exitCode: 0, stdout: telemetryStatus(config, opts), stderr: '' };
+    default:
+      throw new ConfigError(`unknown telemetry action "${action}"; expected on, off or status`);
+  }
+}
+
 export async function runCli(
   argv: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
   cwd: string = process.cwd(),
   stdin: NodeJS.ReadableStream = process.stdin,
+  signal?: SendOptions,
 ): Promise<CliResult> {
   const args = parseArgs(argv);
 
   try {
+    // Before the usage branch, not after it. `gauntlet --version` has no
+    // command word, so the bare-invocation check below used to swallow it and
+    // print usage with exit 3 — a version flag that never once printed a version.
+    if (args.flags.has('version')) {
+      return { exitCode: 0, stdout: VERSION, stderr: '' };
+    }
     if (args.flags.has('help') || args.command === 'help' || args.command === undefined) {
       return { exitCode: args.command === undefined && !args.flags.has('help') ? EXIT_INVALID_USAGE : 0, stdout: USAGE, stderr: '' };
-    }
-    if (args.flags.has('version')) {
-      return { exitCode: 0, stdout: '0.1.0', stderr: '' };
     }
 
     switch (args.command) {
       case 'review':
-        return await runReviewCommand(args, env, cwd);
+        return await runReviewCommand(args, env, cwd, signal);
       case 'dismiss':
-        return runDismissCommand(args, cwd);
+        return await runDismissCommand(args, cwd, env, signal);
+      case 'telemetry':
+        return runTelemetryCommand(args, env, cwd, signal);
       case 'stop-hook':
         return await runStopHookCommand(args, env, cwd, stdin);
       case 'init': {
@@ -354,9 +453,37 @@ export async function runCli(
   }
 }
 
+/**
+ * Was this module started as the program, rather than imported?
+ *
+ * Comparing `import.meta.url` to `path.resolve(process.argv[1])` is the usual
+ * recipe and it is wrong the moment the binary is installed. npm links
+ * `node_modules/.bin/gauntlet` to `node_modules/gauntlet-review/dist/cli.js`,
+ * so `argv[1]` is the symlink and `import.meta.url` is its target: the strings
+ * differ, the branch never runs, and the CLI exits 0 having printed nothing.
+ * Which is exactly what a packed tarball did before this was fixed — a gate
+ * that installs cleanly, says nothing, and passes everything.
+ *
+ * Both sides get resolved through symlinks. Exported and pure so the case can
+ * be tested without packing a tarball, which is how it went unnoticed.
+ */
+export function isDirectInvocation(
+  argv1: string | undefined,
+  selfPath: string,
+  realpath: (p: string) => string = fs.realpathSync,
+): boolean {
+  if (argv1 === undefined) return false;
+  try {
+    return realpath(argv1) === realpath(selfPath);
+  } catch {
+    // A path that cannot be resolved (deleted mid-run, a permission wall) falls
+    // back to the plain comparison rather than crashing at startup.
+    return path.resolve(argv1) === path.resolve(selfPath);
+  }
+}
+
 /* c8 ignore start - process wiring, exercised by the binary not by unit tests */
-const invokedDirectly =
-  process.argv[1] !== undefined && import.meta.url === `file://${path.resolve(process.argv[1])}`;
+const invokedDirectly = isDirectInvocation(process.argv[1], fileURLToPath(import.meta.url));
 
 if (invokedDirectly) {
   const result = await runCli(process.argv.slice(2));

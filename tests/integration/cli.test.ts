@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runCli } from '../../src/cli.js';
+import { isDirectInvocation, runCli } from '../../src/cli.js';
 import { loadMemory } from '../../src/core/memory.js';
 import { cleanupRepos, commitAll, git, initGitRepo, makeRepo, SAMPLE_FILES, writeFiles } from '../fixtures/repo.js';
 
@@ -427,5 +427,38 @@ describe('git-backed stages', () => {
     expect(report.findings).toHaveLength(0);
     expect(report.suppressedFindingCount).toBe(1);
     expect(after.exitCode).toBe(0);
+  });
+});
+
+/**
+ * The bug this guards against shipped invisibly once already: installed via
+ * npm, `argv[1]` is `node_modules/.bin/gauntlet` while the module's own URL is
+ * the linked `dist/cli.js`. Compared as plain strings they differ, the entry
+ * branch never fires, and the binary exits 0 having done nothing — a review
+ * gate that passes everything, silently, on every machine but the author's.
+ */
+describe('the binary knows when it is the program', () => {
+  const real = '/pkg/node_modules/gauntlet-review/dist/cli.js';
+
+  it('recognises itself through an npm bin symlink', () => {
+    const resolve = (p: string): string => (p === '/pkg/node_modules/.bin/gauntlet' ? real : p);
+    expect(isDirectInvocation('/pkg/node_modules/.bin/gauntlet', real, resolve)).toBe(true);
+  });
+
+  it('recognises a plain direct invocation', () => {
+    expect(isDirectInvocation(real, real, (p) => p)).toBe(true);
+  });
+
+  it('says no when something else is the program', () => {
+    expect(isDirectInvocation('/pkg/other-tool.js', real, (p) => p)).toBe(false);
+    expect(isDirectInvocation(undefined, real, (p) => p)).toBe(false);
+  });
+
+  it('falls back to a plain comparison rather than crashing at startup', () => {
+    const explode = (): string => {
+      throw new Error('ENOENT');
+    };
+    expect(isDirectInvocation(real, real, explode)).toBe(true);
+    expect(isDirectInvocation('/pkg/other.js', real, explode)).toBe(false);
   });
 });

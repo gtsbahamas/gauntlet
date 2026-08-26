@@ -1,9 +1,12 @@
 {
   "name": "gauntlet-review",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "One review engine, four checkpoints. A provider-neutral, review-only code review harness with shared verdict memory.",
   "license": "MIT",
   "type": "module",
+  "repository": { "type": "git", "url": "git+https://github.com/gtsbahamas/gauntlet.git" },
+  "homepage": "https://github.com/gtsbahamas/gauntlet#readme",
+  "bugs": { "url": "https://github.com/gtsbahamas/gauntlet/issues" },
   "bin": { "gauntlet": "dist/cli.js" },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -14,7 +17,9 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "prove:silence": "node scripts/prove-silence.mjs",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build && npm run prove:silence"
   },
   "keywords": ["code-review", "static-analysis", "pre-commit", "ci", "llm", "agent"],
   "dependencies": { "zod": "^4.1.13" },

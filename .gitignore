@@ -9,3 +9,6 @@ coverage/
 # adjudicated, and it belongs in the repository. Only the transient report
 # of the last run is ignored.
 .gauntlet/last-report.json
+
+# npm pack output, produced by CI and by the release check.
+*.tgz

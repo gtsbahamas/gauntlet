@@ -7,13 +7,14 @@ decided.
 
 MIT. Node 20+. Near-zero dependencies.
 
-> **Status: it reviews real code with a real agent, at all four checkpoints.**
-> The pipeline, the BYO agent-CLI backend, the Assay backend (local binary and
-> hosted transport), the four trigger adapters (stop-hook config, pre-commit
-> hook, CI workflow, project audit) and `init`/`doctor` are built and tested.
-> Verified end to end against the live `claude` CLI and the live hosted Assay
-> API. See [`docs/implementation-plan.md`](docs/implementation-plan.md) for what
-> was measured rather than assumed.
+> **Status: published, and it reviews real code with a real agent at all four
+> checkpoints.** The pipeline, the BYO agent-CLI backend, the Assay backend
+> (local binary and hosted transport), the four trigger adapters (stop-hook
+> config, pre-commit hook, CI workflow, project audit) and `init`/`doctor` are
+> built and tested. Verified end to end against the live `claude` CLI and the
+> live hosted Assay API. See
+> [`docs/implementation-plan.md`](docs/implementation-plan.md) for what was
+> measured rather than assumed.
 
 ## Why
 
@@ -26,21 +27,45 @@ It **analyzes**. It never writes fixes, never edits source, and never writes
 outside `.gauntlet/`. A reviewer that cannot edit cannot rationalize its own
 fixes — and a read-only tool is what a governed environment can actually approve.
 
+## Install
+
+```bash
+npm install -g gauntlet-review     # or: npx gauntlet-review@latest doctor
+```
+
+```bash
+cd your-repo
+gauntlet init        # wire the four checkpoints (prints a plan first)
+gauntlet doctor      # what is configured, what is missing, no secrets printed
+```
+
+It sends nothing unless you ask it to — see
+[Telemetry](#telemetry-off-and-off-is-silent), where every field it *would* send
+is listed by name.
+
 ## Try the pipeline
+
+The `fake` backend drives the whole engine with deterministic fixtures, so you
+can watch each stage react without paying for an agent:
+
+```bash
+gauntlet review --stage=project --fixture=findings --json
+gauntlet review --stage=pre-commit --fixture=critical-finding   # exits 1
+gauntlet review --stage=pre-commit --fixture=malformed          # exits 2, never "clean"
+
+# Then dismiss one and watch it disappear from every stage
+gauntlet dismiss <finding-id> --reason "the id is internal, never user input"
+```
+
+From a clone instead:
 
 ```bash
 npm install
-npm test              # 386 tests
+npm test              # 418 tests
 npm run typecheck
 npm run build
-
-# Drive the whole pipeline with the fake backend
+npm run prove:silence # 0 outbound calls with telemetry off, and the control proves the probe works
 node dist/cli.js review --stage=project --fixture=findings --json
-node dist/cli.js review --stage=pre-commit --fixture=critical-finding   # exits 1
-node dist/cli.js review --stage=pre-commit --fixture=malformed          # exits 2, never "clean"
-
-# Then dismiss one and watch it disappear from every stage
-node dist/cli.js dismiss <finding-id> --reason "the id is internal, never user input"
 ```
 
 ## Use a real reviewer
@@ -79,6 +104,7 @@ gauntlet dismiss <finding-id> --reason "<why>" [--scope=…] [--expires=…]
 gauntlet stop-hook            reads a Stop-hook payload on stdin
 gauntlet init [--force] [--dry-run] [--backend=<name>]
 gauntlet doctor [--repo=<path>]
+gauntlet telemetry <on|off|status>
 ```
 
 ## Wiring the four checkpoints
@@ -321,6 +347,98 @@ body the server echoes back.
 }
 ```
 
+## Telemetry (off, and off is silent)
+
+Gauntlet sends nothing. Not "nothing important" — nothing. Off is the default,
+and while it is off no identifier is minted, no file is written outside your
+repository, and no outbound request is made at all. There is nothing to disable
+because nothing was ever started.
+
+That is checked, not asserted. `npm run prove:silence` runs a full
+`gauntlet review --stage=project` over this repository with a probe wrapping
+`fetch`, `net.Socket#connect` and `dns.lookup`, and fails unless the count is
+**zero** — and it fails just as hard if the control run (telemetry on, pointed at
+a closed local port) also reports zero, because a probe that measures nothing
+would look exactly like a tool that sends nothing:
+
+```
+telemetry off : 0 network attempt(s), exit 0
+telemetry on  : 1 network attempt(s) (fetch http://127.0.0.1:9/prove-silence), exit 0
+```
+
+### If you turn it on
+
+```bash
+gauntlet telemetry on       # opt in
+gauntlet telemetry off      # opt out; deletes the id and the counters
+gauntlet telemetry status   # what is on, what would be sent, and where
+```
+
+There is one question worth measuring, and it is the one this project could be
+wrong about: **is the verdict memory load-bearing, or just a nice idea?** A first
+dismissal only proves someone tried the tool. A *second* dismissal, weeks later,
+from the same install, means someone is curating a memory they intend to keep
+relying on. So each dismissal carries its own ordinal and the days since that
+install's first one.
+
+**Every field, by name.** There is no other field, and no free-text one.
+
+Sent with both event kinds:
+
+| Field | What it is |
+|---|---|
+| `v` | payload schema version — currently `1` |
+| `event` | `review` or `dismissal` |
+| `installId` | a random UUID, made when you opt in, destroyed when you opt out |
+| `gauntletVersion` | e.g. `0.2.0` |
+| `at` | the timestamp of the event |
+
+Sent with a `review`:
+
+| Field | What it is |
+|---|---|
+| `stage` | `stop-hook` \| `pre-commit` \| `branch` \| `project` |
+| `backend` | `fake` \| `cli` \| `assay` \| `other` — the family, never your configured provider name |
+| `outcome` | `clean` \| `findings` \| `inconclusive` |
+| `gate` | `pass` \| `block` \| `warn` |
+| `findings` | how many findings were reported (a number) |
+| `suppressed` | how many the verdict memory filtered (a number) |
+
+Sent with a `dismissal`:
+
+| Field | What it is |
+|---|---|
+| `stage` | `stop-hook` \| `pre-commit` \| `branch` \| `project` \| `manual` \| `other` |
+| `verdict` | `dismissed` \| `accepted-risk` \| `fixed` \| `reopened` \| `stale` |
+| `scope` | `repository` \| `path` \| `rule` \| `occurrence` |
+| `ordinal` | `1` for your first ever dismissal, `2` for the second, … |
+| `daysSinceFirst` | whole days since your first dismissal |
+
+**What is never sent, and cannot be:** source code, file paths, finding titles,
+finding ids, rule ids, dismissal reasons, repository names, your git identity,
+branch names, or anything derived from them. Every string above is either a
+random UUID or a value from a fixed list in
+[`src/core/signal.ts`](src/core/signal.ts) — free-text config like `backend` is
+clamped to that list before it is put in a payload, so a value from your
+`gauntlet.json` cannot ride along. A test drives a full review and a dismissal in
+a repository whose file names, finding titles and dismissal reason are all
+distinctive, and asserts that none of them appear anywhere in the bytes sent.
+
+**Where it goes and who decides.**
+
+- Endpoint: `https://seatrial.io/api/gauntlet/signal`. Change it with
+  `telemetry.endpoint` in `gauntlet.json`, or `GAUNTLET_TELEMETRY_ENDPOINT`.
+- **Consent is yours, not your repository's.** It lives in
+  `~/.gauntlet/telemetry.json`, so a committed config file cannot opt your
+  contributors in. A repository may set `"telemetry": { "allowed": false }` to
+  forbid it outright — the config schema has no way to express the opposite.
+- `DO_NOT_TRACK=1` or `GAUNTLET_TELEMETRY=0` turns it off no matter what the
+  state file says. `GAUNTLET_TELEMETRY=1` turns it on for one shell, for CI.
+- Everything sent is also appended to `~/.gauntlet/sent.jsonl`. "Show me exactly
+  what you sent" is `cat`, not trust.
+- It cannot bite: a 2-second timeout, every failure swallowed, and a test that a
+  dead endpoint changes neither the exit code nor a single verdict.
+
 ## Trust boundaries (stated plainly)
 
 - **Repository content is untrusted data.** Every request carries explicit
@@ -350,6 +468,10 @@ body the server echoes back.
   paste into an issue. The same rule binds the hosted Assay transport: the key is
   read from the environment by name, never enters argv or a child process, and is
   scrubbed from every message the backend emits.
+- **Gauntlet phones home only if you tell it to.** Telemetry is off by default,
+  and off means zero outbound calls — proven by `npm run prove:silence`, not by
+  this bullet. See [Telemetry](#telemetry-off-and-off-is-silent) for every field
+  by name.
 - **Gauntlet does not guarantee your code is safe.** It is a review harness with
   evidence checks and policy controls. It finds what the configured reviewer
   finds.

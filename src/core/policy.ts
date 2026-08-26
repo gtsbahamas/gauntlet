@@ -198,6 +198,19 @@ export const ConfigSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * Opt-in usage signal. Note what is *absent*: there is no way to switch it
+     * on from here. Consent is user-scoped, so a committed config cannot opt a
+     * contributor in — `allowed: false` lets a repository forbid it outright,
+     * and that is the only direction this key moves.
+     */
+    telemetry: z
+      .object({
+        allowed: z.literal(false).optional(),
+        endpoint: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

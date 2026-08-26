@@ -14,6 +14,7 @@ import { ConfigError } from '../core/errors.js';
 import { DEFAULT_MEMORY_PATH, loadMemory, newRecordIdsInChange } from '../core/memory.js';
 import { parseConfig, resolvePolicy, type GauntletConfig, type PolicyOverride, type StagePolicy } from '../core/policy.js';
 import { runReview } from '../core/runner.js';
+import { signalReview, type SendOptions } from '../core/signal.js';
 import type { Report, Stage, VerdictRecord } from '../core/schema.js';
 import { FAKE_FIXTURES, FakeReviewer, type FakeFixture } from '../backends/fake.js';
 import { CliReviewer } from '../backends/cli.js';
@@ -60,6 +61,12 @@ export interface ReviewOptions {
   now?: () => Date;
   reportId?: string;
   reviewerRunId?: string;
+  /**
+   * Telemetry plumbing. Injectable so tests can drive the opt-in path without
+   * touching the real home directory or the real network — and so the default,
+   * which is off, stays the thing that runs everywhere else.
+   */
+  signal?: SendOptions;
 }
 
 export interface ReviewResult {
@@ -229,6 +236,26 @@ export async function review(opts: ReviewOptions): Promise<ReviewResult> {
     fs.writeFileSync(reportPath, `${json}\n`, 'utf8');
     result.reportPath = reportPath;
   }
+
+  // Last, and after the exit code is already decided. Telemetry is off unless
+  // the user turned it on, and even then it cannot reach anything above it:
+  // `signalReview` swallows every failure and returns a boolean nobody reads.
+  await signalReview(
+    {
+      stage: report.stage,
+      // The reviewer that ran, not the one the config named. With no
+      // gauntlet.json at all the config says nothing while a real backend
+      // still ran, and reporting "other" for a plain default is a lie about
+      // the commonest case there is.
+      backend: report.backend,
+      outcome: report.reviewOutcome,
+      gate: report.gateDecision,
+      findings: report.findings.length,
+      suppressed: report.suppressedFindingCount,
+    },
+    config?.telemetry,
+    { ...(opts.env ? { env: opts.env } : {}), ...(opts.signal ?? {}) },
+  );
 
   return result;
 }

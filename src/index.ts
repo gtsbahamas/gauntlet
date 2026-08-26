@@ -59,4 +59,35 @@ export type { DismissOptions } from './commands/dismiss.js';
 export { exitCodeForReport } from './output/exit-codes.js';
 export { toJson } from './output/json.js';
 export { renderTerminal } from './output/terminal.js';
+export { VERSION } from './core/version.js';
+export {
+  DEFAULT_SIGNAL_ENDPOINT,
+  SIGNAL_PAYLOAD_VERSION,
+  SIGNAL_TIMEOUT_MS,
+  disableTelemetry,
+  enableTelemetry,
+  ledgerPath,
+  readState,
+  recordDismissal,
+  reviewPayload,
+  sendSignal,
+  signalDismissal,
+  signalReview,
+  statePath,
+  stateDir,
+  telemetryDecision,
+  telemetryStatus,
+} from './core/signal.js';
+export type {
+  DismissalPayload,
+  ReviewPayload,
+  SendOptions,
+  SignalEvent,
+  SignalPayload,
+  TelemetryConfig,
+  TelemetryDecision,
+  TelemetryEnv,
+  TelemetryReason,
+  TelemetryState,
+} from './core/signal.js';
 export { runCli } from './cli.js';
