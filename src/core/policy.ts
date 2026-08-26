@@ -176,7 +176,22 @@ export const ConfigSchema = z
      * commit, and see the gate react without paying for a real agent.
      */
     fake: z.object({ fixture: z.string().min(1).optional() }).strict().optional(),
-    assay: z.object({ baseUrl: z.string().optional(), sendSource: z.boolean().optional() }).optional(),
+    assay: z
+      .object({
+        /** argv for the Assay binary. Default: `assay mcp` from PATH. */
+        command: z.array(z.string().min(1)).min(1).optional(),
+        /** Which Assay tool to call; only stream_verify returns line hints. */
+        tool: z.string().min(1).optional(),
+        /** Assay's learned rules. Off by default: their evidence is templated. */
+        includeLearnedRules: z.boolean().optional(),
+        envAllowlist: z.array(z.string().min(1)).optional(),
+        /** Hosted transport. Requires sendSource, because it is source egress. */
+        baseUrl: z.string().optional(),
+        /** Explicit acknowledgement that source leaves this machine. */
+        sendSource: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

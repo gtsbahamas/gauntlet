@@ -1,0 +1,381 @@
+/**
+ * `gauntlet doctor` — diagnose an installation without leaking what it finds.
+ *
+ * The hard rule in this file: **it reports whether a credential is visible,
+ * never what it is.** A diagnostic tool is exactly the thing people paste into
+ * an issue, a chat, or a CI log. `ANTHROPIC_API_KEY: set` is useful; the key
+ * itself is a disclosure with no upside. Nothing here prints an environment
+ * variable's value, and nothing prints the environment wholesale.
+ *
+ * The second rule: a check that cannot run reports `unknown`, not `ok`. A green
+ * board assembled from checks that silently failed is the exact self-deception
+ * this project exists to prevent.
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DEFAULT_MEMORY_PATH, loadMemory } from '../core/memory.js';
+import { parseConfig, STAGE_DEFAULTS, type GauntletConfig } from '../core/policy.js';
+import { STAGES } from '../core/schema.js';
+import { resolvePreset } from '../backends/presets.js';
+import { CLAUDE_SETTINGS_PATH } from './init.js';
+import { CONFIG_FILE, GAUNTLET_DIR } from './review.js';
+import { PRE_COMMIT_HOOK_PATH } from '../triggers/precommit.js';
+import { BRANCH_WORKFLOW_PATH } from '../triggers/branch.js';
+
+export type CheckStatus = 'ok' | 'warn' | 'fail' | 'unknown';
+
+export interface Check {
+  name: string;
+  status: CheckStatus;
+  detail: string;
+}
+
+export interface DoctorOptions {
+  repoRoot: string;
+  env?: NodeJS.ProcessEnv;
+  /** Injectable for tests: does this binary exist on PATH? */
+  which?: (binary: string) => string | null;
+  nodeVersion?: string;
+}
+
+export interface DoctorResult {
+  checks: Check[];
+  /** True when nothing failed. Warnings do not fail the command. */
+  healthy: boolean;
+  output: string;
+}
+
+const MIN_NODE_MAJOR = 20;
+
+/**
+ * Resolve a binary without a shell. `command -v` needs one, so this walks PATH
+ * itself — the security test forbids shell invocation across `src/`, and
+ * "it's only doctor" is how that rule stops meaning anything.
+ */
+export function resolveOnPath(binary: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (binary.includes('/')) {
+    try {
+      fs.accessSync(binary, fs.constants.X_OK);
+      return binary;
+    } catch {
+      return null;
+    }
+  }
+  const parts = (env['PATH'] ?? '').split(path.delimiter).filter((p) => p !== '');
+  for (const dir of parts) {
+    const candidate = path.join(dir, binary);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      /* keep looking */
+    }
+  }
+  return null;
+}
+
+function checkNode(version: string): Check {
+  const major = Number.parseInt(version.replace(/^v/, '').split('.')[0] ?? '', 10);
+  if (!Number.isInteger(major)) {
+    return { name: 'node', status: 'unknown', detail: `could not parse version "${version}"` };
+  }
+  return major >= MIN_NODE_MAJOR
+    ? { name: 'node', status: 'ok', detail: `${version} (>= ${MIN_NODE_MAJOR} required)` }
+    : { name: 'node', status: 'fail', detail: `${version} is below the required ${MIN_NODE_MAJOR}` };
+}
+
+function checkConfig(repoRoot: string): { check: Check; config?: GauntletConfig } {
+  const file = path.join(repoRoot, CONFIG_FILE);
+  if (!fs.existsSync(file)) {
+    return {
+      check: {
+        name: 'config',
+        status: 'warn',
+        detail: `no ${CONFIG_FILE}; built-in defaults apply. Run \`gauntlet init\` to create one.`,
+      },
+    };
+  }
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    return {
+      check: { name: 'config', status: 'fail', detail: `cannot read ${CONFIG_FILE}: ${message(err)}` },
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return { check: { name: 'config', status: 'fail', detail: `${CONFIG_FILE} is not valid JSON: ${message(err)}` } };
+  }
+  try {
+    const config = parseConfig(parsed);
+    return {
+      check: { name: 'config', status: 'ok', detail: `${CONFIG_FILE} is valid; backend "${config.backend}"` },
+      config,
+    };
+  } catch (err) {
+    return { check: { name: 'config', status: 'fail', detail: message(err) } };
+  }
+}
+
+/**
+ * Backend availability, and the credential question answered without answering
+ * it: present/absent only, never the value, never the length, never a prefix.
+ */
+function checkBackend(
+  config: GauntletConfig | undefined,
+  env: NodeJS.ProcessEnv,
+  which: (binary: string) => string | null,
+): Check[] {
+  const backend = config?.backend ?? 'fake';
+  const checks: Check[] = [];
+
+  if (backend === 'fake') {
+    return [
+      {
+        name: 'backend',
+        status: 'warn',
+        detail: 'backend is "fake": deterministic fixtures, not a real review. Fine for testing wiring, not for gating.',
+      },
+    ];
+  }
+
+  if (backend === 'cli') {
+    let argv: readonly string[];
+    let presetName: string;
+    let presetEnv: readonly string[];
+    try {
+      const preset = resolvePreset(config?.cli?.provider ?? 'claude');
+      argv = config?.cli?.command ?? preset.command;
+      presetName = config?.cli?.provider ?? 'claude';
+      // The credential NAMES live on the preset, not on the base allowlist —
+      // the base list is PATH/HOME/TERM and carries no secrets at all. Reading
+      // the wrong one is how this check silently reports nothing, forever.
+      presetEnv = preset.envAllowlist;
+    } catch (err) {
+      return [{ name: 'backend', status: 'fail', detail: message(err) }];
+    }
+
+    const binary = argv[0] ?? '';
+    const found = which(binary);
+    checks.push(
+      found === null
+        ? {
+            name: 'backend',
+            status: 'fail',
+            detail: `cli backend needs "${binary}" (provider "${presetName}") but it is not on PATH`,
+          }
+        : { name: 'backend', status: 'ok', detail: `cli backend "${presetName}" -> ${found}` },
+    );
+
+    // Auth visibility. Names come from the preset's allowlist; values never leave.
+    const authVars = [...presetEnv, ...(config?.cli?.envAllowlist ?? [])].filter((name) =>
+      /KEY|TOKEN|SECRET|CREDENTIAL/i.test(name),
+    );
+    if (authVars.length > 0) {
+      const present = authVars.filter((name) => typeof env[name] === 'string' && env[name] !== '');
+      checks.push({
+        name: 'backend auth',
+        status: present.length > 0 ? 'ok' : 'warn',
+        detail:
+          present.length > 0
+            ? `credentials visible: ${present.join(', ')} (names only; values are never printed)`
+            : `none of ${authVars.join(', ')} are set here. The agent may still be authenticated by its own login.`,
+      });
+    }
+    return checks;
+  }
+
+  if (backend === 'assay') {
+    const argv = config?.assay?.command ?? ['assay', 'mcp'];
+    const binary = argv[0] ?? '';
+    const found = which(binary);
+    checks.push(
+      found === null
+        ? { name: 'backend', status: 'fail', detail: `assay backend needs "${binary}" but it is not on PATH` }
+        : { name: 'backend', status: 'ok', detail: `assay backend -> ${found}` },
+    );
+    checks.push({
+      name: 'assay egress',
+      status: config?.assay?.baseUrl === undefined ? 'ok' : 'warn',
+      detail:
+        config?.assay?.baseUrl === undefined
+          ? 'local Assay binary; no source leaves this machine'
+          : 'assay.baseUrl is set: source is sent off this machine',
+    });
+    return checks;
+  }
+
+  return [{ name: 'backend', status: 'fail', detail: `unknown backend "${backend}"` }];
+}
+
+function checkRepo(repoRoot: string): Check {
+  try {
+    const out = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return { name: 'repository', status: 'ok', detail: out };
+  } catch {
+    return {
+      name: 'repository',
+      status: 'fail',
+      detail: `${repoRoot} is not a git repository; every stage except --file scoping needs one`,
+    };
+  }
+}
+
+function checkHooks(repoRoot: string): Check[] {
+  const checks: Check[] = [];
+
+  const hook = path.join(repoRoot, PRE_COMMIT_HOOK_PATH);
+  if (!fs.existsSync(hook)) {
+    checks.push({ name: 'pre-commit hook', status: 'warn', detail: 'not installed; run `gauntlet init`' });
+  } else {
+    const body = safeRead(hook);
+    const isOurs = body !== null && body.includes('gauntlet');
+    let executable = false;
+    try {
+      fs.accessSync(hook, fs.constants.X_OK);
+      executable = true;
+    } catch {
+      /* not executable */
+    }
+    checks.push({
+      name: 'pre-commit hook',
+      status: isOurs && executable ? 'ok' : 'warn',
+      detail: !isOurs
+        ? 'a pre-commit hook exists but does not mention gauntlet; it was not installed by us and was left alone'
+        : executable
+          ? 'installed and executable'
+          : 'installed but NOT executable, so git will silently skip it (chmod +x)',
+    });
+  }
+
+  checks.push({
+    name: 'branch workflow',
+    status: fs.existsSync(path.join(repoRoot, BRANCH_WORKFLOW_PATH)) ? 'ok' : 'warn',
+    detail: fs.existsSync(path.join(repoRoot, BRANCH_WORKFLOW_PATH))
+      ? BRANCH_WORKFLOW_PATH
+      : `not installed (${BRANCH_WORKFLOW_PATH}); run \`gauntlet init\``,
+  });
+
+  const claude = path.join(repoRoot, CLAUDE_SETTINGS_PATH);
+  if (fs.existsSync(claude)) {
+    const body = safeRead(claude);
+    checks.push({
+      name: 'agent stop-hook',
+      status: body !== null && body.includes('gauntlet stop-hook') ? 'ok' : 'warn',
+      detail:
+        body !== null && body.includes('gauntlet stop-hook')
+          ? `${CLAUDE_SETTINGS_PATH} runs gauntlet stop-hook`
+          : `${CLAUDE_SETTINGS_PATH} exists but does not run gauntlet stop-hook`,
+    });
+  } else {
+    checks.push({ name: 'agent stop-hook', status: 'warn', detail: 'no project-local agent hook configured' });
+  }
+
+  return checks;
+}
+
+function checkMemory(repoRoot: string, config: GauntletConfig | undefined): Check {
+  const file = path.resolve(repoRoot, config?.memoryPath ?? DEFAULT_MEMORY_PATH);
+  if (!fs.existsSync(file)) {
+    return { name: 'memory', status: 'ok', detail: 'no verdicts recorded yet (this is normal for a new install)' };
+  }
+  try {
+    const { records, warnings } = loadMemory(file);
+    return {
+      name: 'memory',
+      status: warnings.length > 0 ? 'warn' : 'ok',
+      detail:
+        warnings.length > 0
+          ? `${records.length} verdict(s), ${warnings.length} unreadable line(s): ${warnings[0]}`
+          : `${records.length} verdict(s) readable`,
+    };
+  } catch (err) {
+    return { name: 'memory', status: 'fail', detail: `cannot read ${file}: ${message(err)}` };
+  }
+}
+
+function checkWritable(repoRoot: string): Check {
+  const dir = path.join(repoRoot, GAUNTLET_DIR);
+  const probe = path.join(dir, `.write-probe-${process.pid}`);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(probe, 'probe', 'utf8');
+    fs.unlinkSync(probe);
+    return { name: `${GAUNTLET_DIR}/ writable`, status: 'ok', detail: dir };
+  } catch (err) {
+    return {
+      name: `${GAUNTLET_DIR}/ writable`,
+      status: 'fail',
+      detail: `cannot write ${dir}: ${message(err)} — reports and verdict memory have nowhere to go`,
+    };
+  }
+}
+
+function checkStages(config: GauntletConfig | undefined): Check {
+  const configured = Object.keys(config?.stages ?? {});
+  const unknown = configured.filter((s) => !(STAGES as readonly string[]).includes(s));
+  if (unknown.length > 0) {
+    return { name: 'stages', status: 'fail', detail: `unknown stage(s) configured: ${unknown.join(', ')}` };
+  }
+  const blocking = STAGES.map((s) => {
+    const override = config?.stages?.[s]?.blockingSeverity;
+    return `${s}=${override ?? STAGE_DEFAULTS[s].blockingSeverity}`;
+  });
+  return { name: 'stages', status: 'ok', detail: `blocking severity — ${blocking.join(', ')}` };
+}
+
+const ICON: Record<CheckStatus, string> = { ok: 'ok  ', warn: 'warn', fail: 'FAIL', unknown: '????' };
+
+export function doctor(opts: DoctorOptions): DoctorResult {
+  const repoRoot = path.resolve(opts.repoRoot);
+  const env = opts.env ?? process.env;
+  const which = opts.which ?? ((b: string) => resolveOnPath(b, env));
+
+  const checks: Check[] = [];
+  checks.push(checkNode(opts.nodeVersion ?? process.version));
+
+  const { check: configCheck, config } = checkConfig(repoRoot);
+  checks.push(configCheck);
+  checks.push(checkStages(config));
+  checks.push(...checkBackend(config, env, which));
+  checks.push(checkRepo(repoRoot));
+  checks.push(...checkHooks(repoRoot));
+  checks.push(checkMemory(repoRoot, config));
+  checks.push(checkWritable(repoRoot));
+
+  const failed = checks.filter((c) => c.status === 'fail');
+  const warned = checks.filter((c) => c.status === 'warn');
+
+  const lines = [`gauntlet doctor — ${repoRoot}`, ''];
+  for (const c of checks) lines.push(`  ${ICON[c.status]}  ${c.name.padEnd(20)} ${c.detail}`);
+  lines.push('');
+  lines.push(
+    failed.length > 0
+      ? `${failed.length} check(s) failed, ${warned.length} warning(s). Gauntlet will not work correctly until the failures are fixed.`
+      : warned.length > 0
+        ? `No failures, ${warned.length} warning(s).`
+        : 'All checks passed.',
+  );
+  lines.push('No credential values are printed by this command, only whether they are visible.');
+
+  return { checks, healthy: failed.length === 0, output: lines.join('\n') };
+}
+
+function safeRead(file: string): string | null {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}

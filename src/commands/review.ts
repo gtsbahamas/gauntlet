@@ -17,6 +17,7 @@ import { runReview } from '../core/runner.js';
 import type { Report, Stage, VerdictRecord } from '../core/schema.js';
 import { FAKE_FIXTURES, FakeReviewer, type FakeFixture } from '../backends/fake.js';
 import { CliReviewer } from '../backends/cli.js';
+import { assayReviewerFromConfig } from '../backends/assay.js';
 import type { Reviewer } from '../backends/types.js';
 import { exitCodeForReport, type ExitCode } from '../output/exit-codes.js';
 import { toJson } from '../output/json.js';
@@ -107,9 +108,7 @@ function selectReviewer(opts: ReviewOptions, config: GauntletConfig | undefined)
     });
   }
   if (name === 'assay') {
-    throw new ConfigError(
-      `backend "assay" is declared in the roadmap but not implemented in this build; use "cli" or "fake"`,
-    );
+    return assayReviewerFromConfig(config?.assay ?? {});
   }
   throw new ConfigError(`unknown backend "${name}"`);
 }

@@ -76,15 +76,27 @@ gauntlet review --stage=<stop-hook|pre-commit|branch|project> [options]
 gauntlet review --format=<terminal|json|github>
 gauntlet dismiss <finding-id> --reason "<why>" [--scope=…] [--expires=…]
 gauntlet stop-hook            reads a Stop-hook payload on stdin
-gauntlet init      (not implemented yet)
-gauntlet doctor    (not implemented yet)
+gauntlet init [--force] [--dry-run] [--backend=<name>]
+gauntlet doctor [--repo=<path>]
 ```
 
 ## Wiring the four checkpoints
 
-Until `gauntlet init` lands, the adapters are exported and the wiring is manual.
-Each one is thin: it assembles stage context, calls the one runner, renders, and
-maps to an exit code.
+`gauntlet init` wires all four. It prints a plan, creates what is missing, and
+**never replaces a file it did not write** — an existing pre-commit hook is left
+alone and reported, because a tool that silently overwrites someone's hook to
+install itself has broken their repository. Run it twice and the second run
+writes nothing. `--dry-run` shows the plan and touches nothing; `--force`
+replaces.
+
+```
+gauntlet init --dry-run     # see the plan
+gauntlet init               # write it
+gauntlet doctor             # check the result
+```
+
+Each adapter is thin: it assembles stage context, calls the one runner, renders,
+and maps to an exit code. If you would rather wire them by hand:
 
 **Agent stop-hook.** `gauntlet stop-hook` speaks the Stop-hook protocol that
 Claude Code and Codex CLI share — a JSON payload on stdin, and
@@ -207,6 +219,35 @@ A fabricated path, or a snippet that appears nowhere in the cited file, is
 discarded and the review is marked inconclusive. Valid findings in the same
 report are still emitted.
 
+## Backends
+
+| Backend | What it is | Network |
+|---|---|---|
+| `fake` | Deterministic fixtures. Proves wiring, never a real review. | none |
+| `cli` | Your own agent CLI (Claude, Codex, Copilot, or any configured argv) as a contained subprocess. | whatever your agent does |
+| `assay` | The local Assay binary's formal checks, over MCP stdio. | **none by default** |
+
+The Assay backend deserves its specifics stated, because they were measured
+rather than assumed:
+
+- Assay returns **no file path**, so Gauntlet verifies one file at a time and
+  attributes the path itself.
+- Its line number points at the **enclosing unit**, not the offending line — a
+  function on line 1 whose SQL injection sits on line 5 is reported as line 1.
+  Gauntlet treats it as a search hint and locates the real lines, so the cited
+  snippet is always genuine source read from the bundle, never Assay's prose.
+- Its `checkName` is stable across runs, so unlike a model backend it keeps its
+  rule id in finding identity (`ruleIdsAreStable`).
+- Its formal/LLM metadata maps into the core's optional `verification`
+  structure. Nothing Assay-shaped reaches the contract.
+- Its **learned-rule findings are excluded by default.** A live call returned 48
+  of them for a three-line function, carrying literal `{line}` placeholders and
+  an i18n rule that "matched" the tokens `export`, `function`, `id`. They cannot
+  be anchored to real code. Set `assay.includeLearnedRules` if you want them.
+- It only covers TypeScript, JavaScript and Python. Files in other languages are
+  skipped and **the count is reported**, because a sweep that examined 2 of 40
+  files and said "clean" is the exact failure this project exists to stop.
+
 ## Trust boundaries (stated plainly)
 
 - **Repository content is untrusted data.** Every request carries explicit
@@ -222,6 +263,14 @@ report are still emitted.
   "the agent could not edit", and only the first one is ours to make. The
   `codex` preset asks that CLI for its own `read-only` sandbox; the `claude`
   preset denies the edit tools. Neither is a substitute for a real sandbox.
+- **Your source leaves this machine only if you say so.** The `assay` backend
+  uses the local binary and makes no network calls. Setting `assay.baseUrl`
+  sends code to a hosted service, and Gauntlet refuses to start until
+  `assay.sendSource: true` says that out loud. The `cli` backend sends whatever
+  your agent sends — that is between you and your agent.
+- **`gauntlet doctor` never prints a credential.** It reports which credential
+  variables are *visible*, by name, and nothing else. It is meant to be safe to
+  paste into an issue.
 - **Gauntlet does not guarantee your code is safe.** It is a review harness with
   evidence checks and policy controls. It finds what the configured reviewer
   finds.

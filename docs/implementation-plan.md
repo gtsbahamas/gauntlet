@@ -22,8 +22,8 @@ only "done" if it has passing tests behind it.
 | 12 | branch/CI trigger | done | `src/triggers/branch.ts` |
 | 13 | stop-hook adapters | done | `src/triggers/stophook.ts` |
 | 14 | project review command | done | `src/triggers/project.ts` |
-| 15 | Assay backend | not started | `src/backends/assay.ts` |
-| 16 | `init`, `doctor`, docs, dogfood CI | not started (`gauntlet init` and `gauntlet doctor` exit 3 and say so) | `src/commands/` |
+| 15 | Assay backend | done | `src/backends/assay.ts` |
+| 16 | `init`, `doctor`, docs, dogfood CI | done | `src/commands/init.ts`, `doctor.ts`, `.github/workflows/ci.yml` |
 
 **Slice 1 is complete and closed:** the full pipeline runs deterministically on
 the fake backend —
@@ -68,6 +68,28 @@ Verified live on 2026-08-26, not only in fixtures:
   as `%3A` in properties and newlines as `%0A` in the message, and wrote the
   summary table to `$GITHUB_STEP_SUMMARY`.
 
+**Slice 4 (steps 15-16) is complete and closed:** the Assay backend, `init`,
+`doctor`, the documentation, and CI that reviews Gauntlet at all four stages.
+350 tests pass; `tsc --noEmit` is clean.
+
+Verified live on 2026-08-26:
+
+- The Assay backend against the real `assay` 0.33.2 binary in a seeded repo: it
+  found the SQL injection, cited `src/user.ts:4-4` — the actual offending line,
+  not Assay's unit-start hint of 3 — validated `exact` against the bundle, and
+  mapped `verification: {method: formal, status: verified}` into the core
+  structure. It warned that 1 of 3 files was skipped for language rather than
+  implying it had checked them.
+- `gauntlet doctor` on a repository configured for the `claude` CLI printed
+  `credentials visible: ANTHROPIC_API_KEY (names only; values are never
+  printed)` with zero occurrences of the value in its output.
+- `gauntlet init` planned 4 creates on a fresh repository, then reported every
+  one as `left unchanged` on the second run.
+- Every step of the dogfood CI job was executed locally first: four stages green
+  with annotations, blocking findings exit 1, malformed output exits 2 with
+  `reviewOutcome: inconclusive`.
+
+
 ## What "done" means for the remaining steps
 
 **10 — CLI backend.** `spawn` with an argument array, never a shell. Explicit
@@ -76,17 +98,6 @@ and worktree status captured before and after so a mutating agent is detected.
 Presets for Claude CLI, Codex CLI and Copilot CLI as config entries, not code
 paths. The security test that asserts no `exec`/`shell: true` anywhere in `src/`
 already guards this before it is written.
-
-**15 — Assay backend.** Behind the adapter. Formal/LLM/verified metadata maps
-into the core's optional `verification` structure; nothing Assay-shaped reaches
-the core contract. No source, secrets, or memory leaves the machine without
-explicit configuration.
-
-**16 — init/doctor/CI.** `init` must be idempotent, print what it will create,
-and never silently overwrite. `doctor` must diagnose Node version, config syntax,
-backend availability, CLI presence, auth visibility *without printing
-credentials*, hook installation, memory readability and `.gauntlet/` writability.
-Then Gauntlet reviews Gauntlet at all four stages in its own CI.
 
 ## Decisions taken during slice 1
 
@@ -219,3 +230,68 @@ mistake worth surfacing, not arbitrating.
 stage is report-only, but blanket-ignoring the exit status would hide exit 3 (bad
 configuration) and exit 2 (the reviewer failed) along with the findings — the two
 things a 3am scheduled sweep most needs to shout about.
+
+## Decisions taken during slice 4
+
+**The Assay backend calls the local binary over MCP stdio, not a hosted API.**
+Verified before writing a line of it: `assay assess` defaults to publishing at
+`https://tryassay.ai`, and the hosted 3-phase pipeline took **84,697 ms for a
+three-line function** — it cannot meet the stop-hook's 60-second budget, let
+alone a pre-commit's. The local `stream_verify` path runs 52 formal checks at
+0.2 ms per unit and sends nothing anywhere. A hosted transport stays unbuilt and
+says so rather than pretending.
+
+**`assay.baseUrl` refuses to run without `assay.sendSource: true`.** Setting a
+URL is not the same act as consenting to send your source somewhere. Making the
+second one explicit costs one config line and removes an entire class of
+surprise.
+
+**Assay's line number is a hint, never a citation.** Measured across three
+probes: a statement alone on line 1 reports 1, alone on line 3 reports 3, but a
+function declared on line 1 whose SQL injection sits on line 5 reports **1**. The
+number points at the enclosing unit. An adapter that trusted it positionally
+would cite the wrong code, fail evidence validation, and turn every Assay review
+inconclusive — silently, because the reports would still look like reports.
+
+**The snippet always comes from the bundle, never from Assay.** Its `evidence`
+is prose with a truncated fragment inside it ("...interpolation: `SELECT * FROM
+users WHERE id = ${"). The adapter pulls the fragment, shrinks it until it
+matches real source, and cites that. A finding it cannot anchor is dropped with
+a warning rather than given an invented line.
+
+**Learned-rule findings are off by default.** One live call returned 48 of them
+for three lines of code, with `{line}` placeholders in the evidence and an i18n
+rule whose matches were `export`, `function`, `getUser`, `id`, `string`. Every
+one would be unanchorable, and 48 invalid findings would drag every review to
+inconclusive.
+
+**The hardened spawn moved to `src/backends/process.ts`.** The Assay backend
+needed a contained subprocess and the CLI backend already had one. Two copies of
+process containment is how the second quietly loses its no-shell guarantee or
+its process-group kill. There is now exactly one spawn in the codebase, and the
+security test guards that file.
+
+**`init` never overwrites, and that is what makes it idempotent.** Existing
+files are classified, reported, and left alone; `--force` is the only way past.
+Running it twice writes nothing the second time, which is the property that
+makes it safe inside a setup script.
+
+**`init` writes a Claude Code hook and only prints instructions for Codex.**
+Claude Code's `settings.json` hook shape was read from working hooks. No
+comparable verified schema exists for Codex's hooks file — its `hooks.json`
+references live in an import-from-other-agents path — so it gets instructions.
+Same principle as the stop-hook adapter's field list: a config that looks
+installed but is wrong is worse than none.
+
+**`doctor` prints credential names, never values, and grades unknown as
+unknown.** It is the command people paste into issues. It also refuses a shell
+to resolve binaries — walking `PATH` itself — because "it's only doctor" is how
+a no-shell rule stops meaning anything.
+
+**The dogfood CI job runs the fake backend on purpose.** It proves the wiring:
+four stages resolving real scopes over this repository's real history, the
+documented exit codes, and `init` idempotency. A CI job that needs an agent
+subscription is a job that gets skipped, and a skipped gate is not a gate. Two
+steps exist solely to prove the gate can still say no — one asserts exit 1 on a
+blocking finding, one asserts exit 2 and `inconclusive` on malformed output. If
+either ever passes silently, every green run above it means nothing.

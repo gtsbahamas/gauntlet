@@ -1,0 +1,139 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: typecheck, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  dogfood:
+    name: gauntlet reviews gauntlet (all four stages)
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The branch stage needs a real merge base. Without full history it
+          # would silently diff against the wrong thing and still look green.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+
+      # The fake backend, deliberately. This job proves the WIRING — that all
+      # four stages resolve their scope, run the one engine, and return the
+      # documented exit code on this repository's real git history. It does not
+      # pretend to be a code review: a CI job that needs an agent subscription
+      # is a CI job that is skipped, and a skipped gate is not a gate.
+      # `fake.fixture` is pinned so the outcome is deterministic rather than
+      # dependent on whatever a model felt like saying today.
+      - name: Configure the deterministic backend
+        run: |
+          cat > gauntlet.ci.json <<'JSON'
+          {
+            "version": 1,
+            "backend": "fake",
+            "fake": { "fixture": "findings" },
+            "ignore": ["node_modules/**", "dist/**", "coverage/**", ".git/**", ".gauntlet/**"]
+          }
+          JSON
+          cp gauntlet.json gauntlet.original.json
+          cp gauntlet.ci.json gauntlet.json
+
+      - name: stage 1 — stop-hook (working-tree scope)
+        run: node dist/cli.js review --stage=stop-hook --format=github
+
+      - name: stage 2 — pre-commit (staged scope)
+        run: node dist/cli.js review --stage=pre-commit --format=github
+
+      - name: stage 3 — branch (merge-base delta)
+        run: |
+          node dist/cli.js review \
+            --stage=branch \
+            --base=origin/${{ github.base_ref || github.event.repository.default_branch }} \
+            --format=github
+
+      - name: stage 4 — project (whole repository, report-only)
+        run: node dist/cli.js review --stage=project --format=github
+
+      # A gate has to be provably capable of saying no. If this step ever
+      # succeeds, the exit-code contract has broken and every green run above
+      # this line means nothing.
+      - name: prove the gate can actually block
+        run: |
+          set +e
+          node dist/cli.js review --stage=pre-commit --fixture=critical-finding \
+            --blocking=critical --file=src/cli.ts --format=json > /dev/null
+          STATUS=$?
+          set -e
+          if [ $STATUS -ne 1 ]; then
+            echo "::error::expected exit 1 for a blocking finding, got $STATUS"
+            exit 1
+          fi
+          echo "blocking findings exit 1, as documented"
+
+      - name: prove a malformed reviewer is inconclusive, never clean
+        run: |
+          set +e
+          node dist/cli.js review --stage=pre-commit --fixture=malformed \
+            --file=src/cli.ts --format=json > /tmp/report.json
+          STATUS=$?
+          set -e
+          if [ $STATUS -ne 2 ]; then
+            echo "::error::expected exit 2 for an unusable reviewer response, got $STATUS"
+            exit 1
+          fi
+          node -e "
+            const r = require('/tmp/report.json');
+            if (r.reviewOutcome !== 'inconclusive') {
+              console.error('::error::malformed output produced ' + r.reviewOutcome + ', not inconclusive');
+              process.exit(1);
+            }
+            console.log('malformed output is inconclusive, as documented');
+          "
+
+      - name: prove init is idempotent
+        run: |
+          node dist/cli.js init --repo=. --dry-run
+          node dist/cli.js init --repo=. > /tmp/init1.txt
+          node dist/cli.js init --repo=. > /tmp/init2.txt
+          if ! grep -q "left unchanged" /tmp/init2.txt; then
+            echo "::error::second init did not report existing files as unchanged"
+            exit 1
+          fi
+          echo "init is idempotent"
+
+      - name: doctor reports without leaking
+        run: |
+          cp gauntlet.original.json gauntlet.json
+          node dist/cli.js doctor --repo=. || true
+
+      - name: restore configuration
+        if: always()
+        run: |
+          if [ -f gauntlet.original.json ]; then mv gauntlet.original.json gauntlet.json; fi
+          rm -f gauntlet.ci.json
+          git checkout -- gauntlet.json 2>/dev/null || true

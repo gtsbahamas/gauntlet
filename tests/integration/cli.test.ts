@@ -297,10 +297,11 @@ describe('usage', () => {
     expect(result.stderr).toMatch(/unknown command/);
   });
 
-  it('says plainly that init and doctor are not built yet', async () => {
-    const result = await runCli(['doctor']);
-    expect(result.exitCode).toBe(3);
-    expect(result.stderr).toMatch(/not implemented in this build/);
+  it('lists init and doctor among the commands it offers', async () => {
+    const result = await runCli(['--help']);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/gauntlet init/);
+    expect(result.stdout).toMatch(/gauntlet doctor/);
   });
 });
 

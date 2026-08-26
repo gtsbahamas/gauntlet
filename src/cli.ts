@@ -14,6 +14,8 @@ import { STAGES, type Stage } from './core/schema.js';
 import type { PolicyOverride } from './core/policy.js';
 import { review } from './commands/review.js';
 import { dismiss } from './commands/dismiss.js';
+import { init } from './commands/init.js';
+import { doctor } from './commands/doctor.js';
 import { FAKE_FIXTURES, type FakeFixture } from './backends/fake.js';
 import { renderTerminal } from './output/terminal.js';
 import { renderAnnotations, renderJobSummary } from './triggers/branch.js';
@@ -31,6 +33,8 @@ Usage:
   gauntlet review --stage=<stop-hook|pre-commit|branch|project> [options]
   gauntlet dismiss <finding-id> --reason "<why>" [options]
   gauntlet stop-hook [--repo=<path>]
+  gauntlet init [--force] [--dry-run] [--backend=<name>]
+  gauntlet doctor [--repo=<path>]
   gauntlet --help | --version
 
 Review options:
@@ -320,9 +324,21 @@ export async function runCli(
         return runDismissCommand(args, cwd);
       case 'stop-hook':
         return await runStopHookCommand(args, env, cwd, stdin);
-      case 'init':
-      case 'doctor':
-        throw new ConfigError(`"gauntlet ${args.command}" is not implemented in this build`);
+      case 'init': {
+        const result = init({
+          repoRoot: path.resolve(cwd, stringFlag(args, 'repo') ?? '.'),
+          force: args.flags.get('force') !== undefined,
+          dryRun: args.flags.get('dry-run') !== undefined,
+          ...(stringFlag(args, 'backend') !== undefined ? { backend: stringFlag(args, 'backend')! } : {}),
+        });
+        return { exitCode: 0, stdout: result.output, stderr: '' };
+      }
+      case 'doctor': {
+        const result = doctor({ repoRoot: path.resolve(cwd, stringFlag(args, 'repo') ?? '.'), env });
+        // Exit 3 on a failed diagnosis: "bad invocation or configuration" is
+        // exactly what doctor found, and CI should be able to gate on it.
+        return { exitCode: result.healthy ? 0 : EXIT_INVALID_USAGE, stdout: result.output, stderr: '' };
+      }
       default:
         throw new ConfigError(`unknown command "${args.command}"\n\n${USAGE}`);
     }
