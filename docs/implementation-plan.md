@@ -24,6 +24,9 @@ only "done" if it has passing tests behind it.
 | 14 | project review command | done | `src/triggers/project.ts` |
 | 15 | Assay backend | done | `src/backends/assay.ts` |
 | 16 | `init`, `doctor`, docs, dogfood CI | done | `src/commands/init.ts`, `doctor.ts`, `.github/workflows/ci.yml` |
+| 17 | hosted Assay transport | done | `src/backends/assay.ts` (`transport: 'hosted'`) |
+| 18 | opt-in usage signal | done | `src/core/signal.ts`, `scripts/prove-silence.mjs` |
+| 19 | publish, and the two pre-commit tenants | done | npm `gauntlet-review`, `src/commands/init.ts` (`--merge-precommit`) |
 
 **Slice 1 is complete and closed:** the full pipeline runs deterministically on
 the fake backend —
@@ -88,6 +91,36 @@ Verified live on 2026-08-26:
 - Every step of the dogfood CI job was executed locally first: four stages green
   with annotations, blocking findings exit 1, malformed output exits 2 with
   `reviewOutcome: inconclusive`.
+
+
+**Slice 5 (step 17) is complete and closed:** the hosted Assay transport runs
+behind the same adapter as the local binary. Verified live on 2026-08-26 against
+`api.tryassay.ai` and `api.trylucid.dev` — both answered `/api/v1/forward` 200
+(84,499 ms and 81,475 ms), and real repository files, not fixtures, drove the
+three corrections recorded below.
+
+**Slice 6 (steps 18-19) is complete and closed:** one opt-in measurement, the
+proof that off means silent, and the fix for a loop `init` was building in the
+exact configuration the README recommends. `gauntlet-review` 0.2.2 is published
+to npm; the signal sink is live at `https://seatrial.io/api/gauntlet/signal`.
+
+Verified live on 2026-08-26:
+
+- `scripts/prove-silence.mjs` runs the whole pipeline with telemetry off under a
+  network probe that fails the run on any outbound socket. Off is silent, proven
+  rather than asserted.
+- The stop-hook recursion `init` created: a Stop hook in the repository fired
+  the agent that the `cli` backend was running in that same repository, so every
+  review started a second review inside itself. Measured against the live
+  `claude` CLI, 69s of agent time became ~140s and every commit came back
+  `inconclusive` and blocked, citing a file gauntlet had written itself.
+  `GAUNTLET_ACTIVE=1` in every backend environment ends it: same repo, same
+  command, 9s, clean, pass.
+- `public.gauntlet_signal` was queried directly on 2026-08-26 and held 0 rows,
+  which is the expected reading — telemetry is off by default. The row count,
+  not the npm download count, is the measurement.
+
+438 tests pass; `tsc --noEmit` is clean.
 
 
 ## What "done" means for the remaining steps
