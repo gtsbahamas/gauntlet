@@ -474,6 +474,13 @@ If it blocks, Gauntlet never runs. Undo the whole thing with
 `GAUNTLET_SKIP=1` skips Gauntlet only; the chained hook still runs. Gauntlet's
 bypass is not a master switch for somebody else's gate.
 
+`shipsafe-mcp` is recognised because it ships from the same house as Gauntlet and
+does a genuinely different job: a static scan of the staged diff, in under a
+second, with no model involved. If you want one, you probably want both — its
+side of the story is at
+[seatrial.io/docs/mcp/workflow](https://seatrial.io/docs/mcp/workflow). Any other
+hook is left alone and reported as unrecognised, with the same merge offer.
+
 ## Trust boundaries (stated plainly)
 
 - **Repository content is untrusted data.** Every request carries explicit

@@ -1,6 +1,6 @@
 {
   "name": "gauntlet-review",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "One review engine, four checkpoints. A provider-neutral, review-only code review harness with shared verdict memory.",
   "license": "MIT",
   "type": "module",
