@@ -24,6 +24,20 @@ export interface RawOutput {
   mutatedFiles: string[] | null;
   /** Backend-level notes the report should carry (unverified preset, etc). */
   warnings?: readonly string[];
+  /**
+   * Findings the backend located but could NOT emit — most often because their
+   * evidence could not be grounded in the bundle, so citing them would mean
+   * inventing a line.
+   *
+   * It exists because dropping them silently is a false clean. Measured
+   * 2026-08-26: a hosted Assay run over a 177-line file returned one critical
+   * FAIL and one PARTIAL, both unanchorable, and the report came back
+   * `reviewOutcome: "clean"`, `gateDecision: "pass"`, exit 0 — with the losses
+   * recorded only in prose warnings that no gate reads. The runner folds this
+   * into `invalidFindingCount`, which is already the "we could not validate
+   * what the reviewer said, so this is not evidence the code is fine" channel.
+   */
+  unreportableFindings?: number;
 }
 
 export interface Reviewer {

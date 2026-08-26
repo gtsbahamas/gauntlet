@@ -258,10 +258,11 @@ three things that are stated here so you can decide before you run it, not after
 - **It sends your source code to a server.** One HTTPS `POST` per file, body
   `{code, language}`. Gauntlet refuses to start unless `assay.sendSource: true`
   says that out loud — setting a URL is not consent.
-- **It takes about 85 seconds per file.** Measured 2026-08-26: 84,499 ms against
-  `api.tryassay.ai` and 81,475 ms against `api.trylucid.dev` for a **three-line**
-  function, the server itself reporting ~84s over 3 pipeline calls. That is the
-  floor. Because of it, Gauntlet **refuses** the hosted transport at any stage
+- **It takes at least 85 seconds per file, and longer as files grow.** Measured
+  2026-08-26, one call per file: 69.6-84.5s across five calls on a **three-line**
+  function, 82.5s on a 77-line file, and **144.6s** on a 177-line file. Treat 85s
+  as the floor, not the typical. Because of it, Gauntlet **refuses** the hosted
+  transport at any stage
   whose budget is under 180,000 ms — which by default means the stop-hook (60s)
   and pre-commit (120s), where it could only ever time out and report
   inconclusive. Raise `stages.<stage>.timeoutMs` if you want it there anyway.
@@ -293,10 +294,13 @@ positionally would emit plausible-looking findings that fail evidence validation
 and turn every review inconclusive. Gauntlet runs the same `locateEvidence`
 anchoring the local path uses: the fragments are searched for in the bundle, the
 snippet is read back out of the file, and a claim that cannot be anchored is
-**dropped with a warning** rather than cited at a line someone made up. Measured
-over five live responses (41 non-`PASS` claims): 38 anchored to the correct line,
-3 were dropped for carrying no code fragment at all, and 0 produced a snippet the
-file does not contain.
+**dropped with a warning** rather than cited at a line someone made up — and
+**counted**, because a review that had to drop what it found is `inconclusive`,
+never `clean`. It quotes code with backticks *or* single quotes depending on the
+file, so both are searched. Measured over seven live responses (43 non-`PASS`
+claims, across a 3-line fixture and real 77- and 177-line files): 40 anchored to
+the correct line, 3 were dropped for carrying no code fragment at all, and 0
+produced a snippet the file does not contain.
 
 The hosted key is read from the environment **by name** (`ASSAY_API_KEY`, or
 whatever `assay.apiKeyEnv` points at). It is never placed in argv, never handed
@@ -336,8 +340,9 @@ body the server echoes back.
   `assay.baseUrl` sends the full text of every reviewed file to that server, one
   `POST` per file, and Gauntlet refuses to start until `assay.sendSource: true`
   says that out loud — a URL on its own is not consent. That hosted path takes
-  about **85 seconds per file** (measured; see above), so a 40-file review means
-  40 files uploaded and roughly an hour of wall clock. The `cli` backend sends
+  **85 seconds per file at minimum** and about 145s on a 177-line file (measured;
+  see above), so a 40-file review means 40 files uploaded and one to two hours of
+  wall clock. The `cli` backend sends
   whatever your agent sends — that is between you and your agent.
 - **`gauntlet doctor` never prints a credential.** It reports which credential
   variables are *visible*, by name, and nothing else. It is meant to be safe to

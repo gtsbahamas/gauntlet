@@ -226,9 +226,9 @@ function checkBackend(
       name: 'assay egress',
       status: 'warn',
       detail:
-        `assay.baseUrl is set: source is sent to ${baseUrl}, and one call costs ~${Math.round(
+        `assay.baseUrl is set: source is sent to ${baseUrl}, and one call costs at least ~${Math.round(
           HOSTED_MEASURED_LATENCY_MS / 1000,
-        )}s per file (measured)` +
+        )}s per file, more as files grow (measured: 84s for 3 lines, 145s for 177 lines)` +
         (config?.assay?.sendSource === true
           ? ''
           : ' — and assay.sendSource is not true, so every review will refuse to start'),

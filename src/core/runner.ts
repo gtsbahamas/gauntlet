@@ -168,6 +168,19 @@ export async function runReview(opts: RunOptions): Promise<Report> {
   const validation = validateRawReport(extraction.payload);
   warnings.push(...validation.warnings);
   let invalidCount = validation.invalid.length;
+
+  // Findings the backend could not emit count the same as findings we could not
+  // validate: both mean the report in hand is not evidence that the code is
+  // fine. Without this a backend that dropped everything it found reports
+  // `clean` and exits 0, with the loss visible only in a prose warning.
+  const unreportable = output.unreportableFindings ?? 0;
+  if (unreportable > 0) {
+    invalidCount += unreportable;
+    warnings.push(
+      `backend ${opts.reviewer.name} located ${unreportable} finding(s) it could not report; ` +
+        'the review is inconclusive rather than clean, because an ungrounded finding is still a finding',
+    );
+  }
   for (const bad of validation.invalid) {
     warnings.push(
       bad.index < 0
@@ -199,7 +212,13 @@ export async function runReview(opts: RunOptions): Promise<Report> {
     });
 
     if (seenOccurrences.has(identity.occurrenceId)) {
-      warnings.push(`collapsed a duplicate report of ${identity.id} at ${result.evidence.file}`);
+      // Name it. A bare hash reads as housekeeping; the title is what tells the
+      // reader whether a genuinely different defect just merged into another
+      // one — which matters, because a later dismissal lands on all of them.
+      warnings.push(
+        `collapsed "${raw.title}" into an existing finding (${identity.id}) at ` +
+          `${result.evidence.file}:${result.evidence.startLine} — same rule family, same code`,
+      );
       continue;
     }
     seenOccurrences.add(identity.occurrenceId);

@@ -342,3 +342,43 @@ evidence is prose with backticked fragments embedded in it, and nested backticks
 split into several runs; taking only the first meant a short leading fragment
 could discard a finding whose later fragment sat verbatim in the file. Candidates
 are now tried longest-first, with the "…: <tail>" form as the last resort.
+
+## Corrections found by running slice 5 against real files
+
+Three things the 3-line fixture hid, all caught by putting real repo files
+(`src/core/worktree.ts`, 77 lines; `src/backends/process.ts`, 177 lines) through
+the live hosted pipeline on 2026-08-26.
+
+**A backend that dropped what it found could report `clean`.** `process.ts` came
+back with one critical FAIL and one PARTIAL; neither anchored; the report was
+`reviewOutcome: "clean"`, `gateDecision: "pass"`, exit 0, with the loss recorded
+only in prose warnings no gate reads. Reproduced deliberately with 11 critical
+FAILs: still clean, still exit 0. `RawOutput` now carries
+`unreportableFindings`, which the runner folds into `invalidFindingCount` — the
+channel that already means "not evidence the code is fine". Any backend gets
+this, not just Assay.
+
+**It quotes code with single quotes as often as backticks.** Both of
+`process.ts`'s non-PASS claims quoted their code in single quotes — "Code line:
+'if (binary === undefined) { ... }'" — and a backtick-only extractor dropped
+both. Quoted runs are now candidates too. Across seven live responses (43
+non-PASS claims): 38 -> 40 anchored, both recovered are the real-file drops, at
+the correct lines, no regressions and no snippet absent from source.
+
+**Latency is not flat, and the shipped number was the floor.** 69.6-84.5s for a
+three-line function, 82.5s for 77 lines, **144.6s** for 177 lines. The docs and
+`gauntlet doctor` said "~85s per file"; they now say "at least ~85s, more as
+files grow" and the per-stage file estimate reads as an optimistic ceiling. The
+180,000ms refusal threshold is only ~1.2x a mid-size file, so branch (600s)
+realistically covers about four such files, not seven.
+
+**Finding collapse was a fixture artifact, and was NOT changed.** On the 3-line
+file, 38 anchored claims collapsed to 12 findings, because every claim anchored
+to the only code line. On the two real files, zero collapses occurred. Using the
+claim `category` as `type` would have recovered 12 -> 20 on the fixture and 0 ->
+0 on real code, while trading a stable rule family for one whose *assignment*
+drifts between runs (the same defect was `edge-case` in one response and
+`type-safety` in another) — paying in memory misses for a benefit that only
+exists in a toy file. What did change is visibility: the runner's collapse
+warning now names the finding it collapsed instead of printing a bare hash,
+because a later dismissal lands on everything that merged.

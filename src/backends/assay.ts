@@ -100,11 +100,16 @@ export const HOSTED_VERIFY_PATH = '/api/v1/forward';
 export const DEFAULT_ASSAY_API_KEY_ENV = 'ASSAY_API_KEY';
 
 /**
- * Wall-clock for one hosted call on a THREE-LINE function, measured 2026-08-26:
- * 84,499 ms against api.tryassay.ai and 81,475 ms against api.trylucid.dev, the
- * server itself reporting `usage.duration_ms` of 83,929 and 80,839 over 3
- * pipeline calls. This is the floor, not the average — it is what the smallest
- * possible input costs. One call happens per file.
+ * Wall-clock for one hosted call, and it scales with the file. Measured
+ * 2026-08-26, one call per file:
+ *
+ *   three-line function   69.6s, 73.8s, 80.2s, 81.5s, 84.5s  (five calls)
+ *   77-line real file     82.5s
+ *   177-line real file    144.6s
+ *
+ * This constant is the FLOOR — what the smallest possible input costs — and it
+ * is used to warn, never to promise. A mid-size file is comfortably past it, so
+ * the "about N files" estimate below is an optimistic ceiling and says so.
  */
 export const HOSTED_MEASURED_LATENCY_MS = 84_500;
 
@@ -378,6 +383,9 @@ export class AssayReviewer implements Reviewer {
     let skippedForLanguage = 0;
     let examined = 0;
     let timedOut = false;
+    // Findings Assay really located but this adapter refused to cite. Counted,
+    // not just warned about: see RawOutput.unreportableFindings.
+    const dropped = { count: 0 };
 
     if (this.isHosted) {
       // Said before the run, not discovered after it. One hosted call per file
@@ -387,8 +395,9 @@ export class AssayReviewer implements Reviewer {
       const affordable = Math.floor(policy.timeoutMs / HOSTED_MEASURED_LATENCY_MS);
       if (candidates > affordable) {
         warnings.push(
-          `hosted assay costs ~${Math.round(HOSTED_MEASURED_LATENCY_MS / 1000)}s per file (measured); ` +
-            `this stage's ${policy.timeoutMs}ms budget covers about ${affordable} file(s) but ${candidates} are in scope, ` +
+          `hosted assay costs at least ~${Math.round(HOSTED_MEASURED_LATENCY_MS / 1000)}s per file and more as files grow ` +
+            '(measured: 84s for three lines, 145s for 177 lines); ' +
+            `this stage's ${policy.timeoutMs}ms budget covers at most about ${affordable} file(s) but ${candidates} are in scope, ` +
             'so this review will very likely time out and be reported inconclusive',
         );
       }
@@ -416,11 +425,11 @@ export class AssayReviewer implements Reviewer {
         if (this.isHosted) {
           const hosted = await this.verifyFileHosted(req, budgetMs);
           examined++;
-          findings.push(...this.hostedToFindings(hosted, file, warnings));
+          findings.push(...this.hostedToFindings(hosted, file, warnings, dropped));
         } else {
           const local = await this.verifyFile(req, budgetMs, request.repoRoot);
           examined++;
-          findings.push(...this.toFindings(local, file, warnings));
+          findings.push(...this.toFindings(local, file, warnings, dropped));
         }
       } catch (err) {
         warnings.push(
@@ -455,6 +464,7 @@ export class AssayReviewer implements Reviewer {
       // is a property of the tool, not something we had to photograph and diff.
       mutatedFiles: [],
       warnings,
+      unreportableFindings: dropped.count,
     };
   }
 
@@ -554,6 +564,7 @@ export class AssayReviewer implements Reviewer {
     response: HostedForwardResponse,
     file: BundleFile,
     warnings: string[],
+    dropped: { count: number },
   ): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     const lines = file.content.split('\n');
@@ -596,6 +607,7 @@ export class AssayReviewer implements Reviewer {
       const mapping = mapHostedVerification(verdict, item.verification_method);
       if (mapping === null) {
         unmapped++;
+        dropped.count++;
         continue;
       }
 
@@ -606,6 +618,7 @@ export class AssayReviewer implements Reviewer {
       // annotations and no locations at all — so anchoring is fragment-only.
       const located = prose === '' ? null : locateEvidence(lines, prose);
       if (located === null) {
+        dropped.count++;
         warnings.push(
           `assay claim "${claim?.description ?? item.claimId ?? 'unnamed'}" in ${file.path} ` +
             'could not be anchored to a line and was dropped',
@@ -663,6 +676,7 @@ export class AssayReviewer implements Reviewer {
     response: AssayResponse,
     file: BundleFile,
     warnings: string[],
+    dropped: { count: number },
   ): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     const lines = file.content.split('\n');
@@ -706,6 +720,7 @@ export class AssayReviewer implements Reviewer {
         // Refuse to invent a citation. A finding we cannot ground is a finding
         // Gauntlet would drop anyway; saying so here is more honest than
         // shipping a snippet that happens to validate.
+        dropped.count++;
         warnings.push(
           `assay finding "${item.checkName}" in ${file.path} could not be anchored to a line and was dropped`,
         );
@@ -819,6 +834,22 @@ export function extractFragments(message: string): string[] {
     const run = runs[i]!.trim();
     if (run !== '' && !out.includes(run)) out.push(run);
   }
+
+  // Backticks are not the only way it quotes code, and assuming they were cost
+  // real findings. Measured on a 177-line real file, 2026-08-26: BOTH of its
+  // non-PASS claims quoted their code in SINGLE quotes — "Code line: 'if
+  // (binary === undefined) { ... }'" and "'this.size += chunk.byteLength'" —
+  // so both were dropped and the review reported CLEAN. Quoted runs that are
+  // really prose ("don't") cost nothing: a candidate only wins if an
+  // 8-character prefix of it appears verbatim in the file.
+  for (const quote of ["'", '"']) {
+    const quoted = message.split(quote);
+    for (let i = 1; i < quoted.length; i += 2) {
+      const run = quoted[i]!.trim();
+      if (run !== '' && !out.includes(run)) out.push(run);
+    }
+  }
+
   out.sort((a, b) => b.length - a.length);
 
   const colon = message.lastIndexOf(': ');

@@ -192,10 +192,15 @@ describe('evidence must be real', () => {
     expect(report.warnings.join(' ')).toMatch(/empty snippet/);
   });
 
-  it('collapses a finding the reviewer reported twice', async () => {
+  it('collapses a finding the reviewer reported twice, and names what it collapsed', async () => {
     const { report } = await run('duplicate-findings');
     expect(report.findings).toHaveLength(1);
-    expect(report.warnings.join(' ')).toMatch(/duplicate/);
+    const warning = report.warnings.find((w) => w.startsWith('collapsed '))!;
+    // The title, not just a hash: a bare id reads as housekeeping, and a reader
+    // needs to see whether a genuinely different defect just merged away — a
+    // later dismissal will land on all of them.
+    expect(warning).toContain(`"${report.findings[0]!.title}"`);
+    expect(warning).toMatch(/src\/\S+:\d+/);
   });
 });
 
@@ -497,5 +502,84 @@ describe('hosted assay end to end', () => {
         },
       }),
     ).rejects.toThrow(/could only ever time out/);
+  });
+});
+
+/**
+ * The false clean.
+ *
+ * Measured 2026-08-26 on a real 177-line file: the hosted pipeline returned one
+ * critical FAIL and one PARTIAL, neither could be anchored, and the report came
+ * back `clean` / `pass` / exit 0 with the loss recorded only in prose warnings
+ * that no gate reads. A backend that had to drop what it found must not be able
+ * to report clean.
+ */
+describe('a backend that dropped what it found is never clean', () => {
+  const unanchorable = (count: number) => ({
+    claims: {
+      items: Array.from({ length: count }, (_, i) => ({
+        id: `C${i}`,
+        category: 'security',
+        severity: 'critical',
+        description: `Real defect ${i}`,
+      })),
+    },
+    verification: {
+      items: Array.from({ length: count }, (_, i) => ({
+        claimId: `C${i}`,
+        verdict: 'FAIL',
+        reasoning: 'r',
+        evidence: 'prose with no locatable code fragment whatsoever',
+        verification_method: 'formal',
+      })),
+    },
+  });
+
+  it('reports inconclusive, not clean, when every finding was ungrounded', async () => {
+    const repoRoot = makeRepo(SAMPLE_FILES);
+    const result = await review({
+      repoRoot,
+      stage: 'project',
+      explicitFiles: ['src/user.ts'],
+      writeReport: false,
+      reviewer: new AssayReviewer({ hostedTransport: async () => unanchorable(11) }),
+    });
+
+    expect(result.report.findings).toHaveLength(0);
+    expect(result.report.reviewOutcome).toBe('inconclusive');
+    expect(result.report.invalidFindingCount).toBe(11);
+    expect(result.report.gateDecision).not.toBe('pass');
+    expect(result.exitCode).toBe(2);
+    expect(result.report.warnings.join(' ')).toMatch(/located 11 finding\(s\) it could not report/);
+  });
+
+  it('still reports the findings it could ground, and still refuses to say clean', async () => {
+    const repoRoot = makeRepo(SAMPLE_FILES);
+    const mixed = unanchorable(2);
+    mixed.claims.items.push({
+      id: 'GOOD',
+      category: 'security',
+      severity: 'critical',
+      description: 'The real one',
+    });
+    mixed.verification.items.push({
+      claimId: 'GOOD',
+      verdict: 'FAIL',
+      reasoning: 'r',
+      evidence: 'Code line: `db.query(`SELECT * FROM users WHERE id = ${id}`)` - injectable.',
+      verification_method: 'formal',
+    });
+
+    const result = await review({
+      repoRoot,
+      stage: 'project',
+      explicitFiles: ['src/user.ts'],
+      writeReport: false,
+      reviewer: new AssayReviewer({ hostedTransport: async () => mixed }),
+    });
+
+    expect(result.report.findings).toHaveLength(1);
+    expect(result.report.invalidFindingCount).toBe(2);
+    expect(result.report.reviewOutcome).toBe('inconclusive');
   });
 });

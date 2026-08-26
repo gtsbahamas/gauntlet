@@ -172,6 +172,34 @@ describe('evidence anchoring', () => {
       expect(locateEvidence(lines, evidence)?.startLine).toBe(4);
     });
 
+    /**
+     * Both strings below are verbatim from a live call on a real 177-line file
+     * (src/backends/process.ts) on 2026-08-26. That response had exactly two
+     * non-PASS claims, BOTH quoted their code in single quotes, and a
+     * backtick-only extractor dropped both — so the review came back CLEAN.
+     */
+    it('anchors code the pipeline quoted with single quotes, not backticks', () => {
+      const src = [
+        'export function runProcess(opts: RunOptions): Promise<Result> {',
+        '  const binary = opts.argv[0];',
+        '  if (binary === undefined) {',
+        "    return Promise.reject(new OperationalError('cli backend has an empty command'));",
+        '  }',
+        '}',
+      ];
+      const evidence =
+        "Code line: 'if (binary === undefined) { return Promise.reject(new OperationalError(\"cli backend has an empty command\")); }' " +
+        "- This rejects with OperationalError containing 'empty command'.";
+      expect(locateEvidence(src, evidence)?.startLine).toBe(3);
+    });
+
+    it('anchors a single-quoted expression buried mid-sentence', () => {
+      const src = ['class CappedBuffer {', '  push(chunk: Buffer) {', '    this.size += chunk.byteLength;', '  }', '}'];
+      const evidence =
+        "Code logic: When chunk.byteLength is 0, 'this.size += chunk.byteLength' adds 0, chunk is pushed to array, truncated remains false.";
+      expect(locateEvidence(src, evidence)?.startLine).toBe(3);
+    });
+
     it('enumerates nested backticks, longest first, with the colon tail last', () => {
       const fragments = extractFragments('Code line: `db.query(`SELECT * FROM users`)` - bad');
       // Longest first. Note the nested backticks: the SQL sits at an EVEN split
@@ -312,6 +340,25 @@ describe('AssayReviewer', () => {
     const payload = JSON.parse(out.stdout) as { findings: unknown[] };
     expect(payload.findings).toHaveLength(1); // the real one only
     expect(out.warnings?.join(' ')).toMatch(/learned-rule finding/);
+  });
+
+  it('counts what it dropped, so a drop cannot be reported as clean', async () => {
+    const repo = makeRepo({ 'src/user.ts': SOURCE });
+    initGitRepo(repo);
+
+    const out = await new AssayReviewer({
+      transport: async () => ({
+        mode: 'formal-only',
+        findings: [
+          { checkName: 'Ghost one', severity: 'critical', evidence: 'nothing real', suggestion: '' },
+          { checkName: 'Ghost two', severity: 'high', evidence: 'also nothing real', suggestion: '' },
+        ],
+        annotations: [],
+      }),
+    }).review(requestFor(repo, { 'src/user.ts': SOURCE }), STAGE_DEFAULTS['pre-commit']);
+
+    expect((JSON.parse(out.stdout) as { findings: unknown[] }).findings).toHaveLength(0);
+    expect(out.unreportableFindings).toBe(2);
   });
 
   it('drops a finding it cannot anchor rather than fabricating a line', async () => {
@@ -685,7 +732,10 @@ describe('hosted transport — mapping', () => {
       requestFor(repo, files),
       { ...STAGE_DEFAULTS['project'], timeoutMs: 200_000 },
     );
-    expect(out.warnings?.join(' ')).toMatch(/covers about 2 file\(s\) but 3 are in scope/);
+    expect(out.warnings?.join(' ')).toMatch(/covers at most about 2 file\(s\) but 3 are in scope/);
+    // The estimate is an optimistic ceiling and must read as one: latency grows
+    // with file size (84s for three lines, 145s for 177).
+    expect(out.warnings?.join(' ')).toMatch(/at least ~85s per file and more as files grow/);
   });
 });
 
