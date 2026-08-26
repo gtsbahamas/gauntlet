@@ -21,7 +21,8 @@
  *           dismissal.
  */
 import { createHash } from 'node:crypto';
-import type { Evidence } from './schema.js';
+import type { Evidence, RuntimeEvidence } from './schema.js';
+import { isRuntimeEvidence } from './schema.js';
 
 export type IdentityConfidence = 'high' | 'medium' | 'low';
 
@@ -48,6 +49,11 @@ export interface IdentityInput {
 }
 
 const MIN_STRONG_ANCHOR_CHARS = 24;
+/**
+ * Below this, an accessible name is too generic to identify a promise — "Go",
+ * "OK", "+" appear many times on one route and would merge into one finding.
+ */
+const MIN_RUNTIME_NAME_CHARS = 3;
 
 function hash(parts: string[]): string {
   const h = createHash('sha256');
@@ -148,13 +154,64 @@ export function findStructuralAnchor(content: string, line: number): string | nu
   return symbol;
 }
 
+/**
+ * Identity for a finding measured in a running app.
+ *
+ * Keyed on the PROMISE, never on where the promise landed: route + role +
+ * accessible name + effect class. Coordinates are deliberately excluded, and
+ * that exclusion is the entire point. The defect this represents is usually
+ * "the effect rendered somewhere the user could not see it", so the y-position
+ * is the thing most likely to change between runs — a viewport resize, a font
+ * swap, an ad slot, one extra paragraph above it. Hashing the measurement would
+ * mean a dismissal recorded on a laptop stops matching on a monitor.
+ *
+ * The accessible name IS in the identity, on purpose. Rename "Open Calculator"
+ * to "Show pricing" and it is a different promise to the user, so it should be
+ * a new finding rather than silently inherit the old one's dismissal.
+ *
+ * Degradation is explicit, same discipline as the source path:
+ *   high    a real accessible name — the control says what it does
+ *   medium  a thin or absent name (icon-only button): the selector joins the
+ *           identity, so it is pinned to this instance rather than merging with
+ *           every other unnamed button on the route
+ */
+function runtimeIdentity(ruleFamily: string, ev: RuntimeEvidence): Identity {
+  const name = ev.name.replace(/\s+/g, ' ').trim().toLowerCase();
+  const strongName = name.length >= MIN_RUNTIME_NAME_CHARS;
+
+  const parts = [
+    'v1',
+    ruleFamily,
+    'rt',
+    `route:${ev.route}`,
+    `role:${ev.role.toLowerCase()}`,
+    `name:${name}`,
+    `effect:${ev.effectClass}`,
+  ];
+  if (!strongName) parts.push(`sel:${ev.selector}`);
+
+  const id = `f_${hash(parts)}`;
+  return {
+    id,
+    // The occurrence is the control on this route. Not the measurement: two runs
+    // of the same broken button are one occurrence measured twice, and treating
+    // them as two would double-count in every report.
+    occurrenceId: `o_${hash([id, ev.route, ev.selector])}`,
+    ruleFamily,
+    structuralAnchor: null,
+    confidence: strongName ? 'high' : 'medium',
+  };
+}
+
 export function computeIdentity(input: IdentityInput): Identity {
   const ruleFamily = normalizeRuleFamily(input.type, input.ruleId, input.ruleIdsAreStable ?? false);
-  const anchor = snippetAnchor(input.evidence.snippet);
+
+  if (isRuntimeEvidence(input.evidence)) return runtimeIdentity(ruleFamily, input.evidence);
+  const ev = input.evidence;
+
+  const anchor = snippetAnchor(ev.snippet);
   const structural =
-    input.fileContent !== undefined
-      ? findStructuralAnchor(input.fileContent, input.evidence.startLine)
-      : null;
+    input.fileContent !== undefined ? findStructuralAnchor(input.fileContent, ev.startLine) : null;
 
   let confidence: IdentityConfidence;
   let parts: string[];
@@ -164,7 +221,7 @@ export function computeIdentity(input: IdentityInput): Identity {
     parts = ['v1', ruleFamily, `sym:${structural}`, `snip:${anchor}`];
   } else if (anchor.length >= MIN_STRONG_ANCHOR_CHARS) {
     confidence = 'medium';
-    parts = ['v1', ruleFamily, `path:${input.evidence.file}`, `snip:${anchor}`];
+    parts = ['v1', ruleFamily, `path:${ev.file}`, `snip:${anchor}`];
   } else {
     // Too thin to be sure this is "the same issue" as anything else. Pin it to
     // its location so it becomes a new finding rather than inheriting a verdict.
@@ -172,19 +229,14 @@ export function computeIdentity(input: IdentityInput): Identity {
     parts = [
       'v1',
       ruleFamily,
-      `path:${input.evidence.file}`,
+      `path:${ev.file}`,
       `snip:${anchor}`,
-      `loc:${input.evidence.startLine}-${input.evidence.endLine}`,
+      `loc:${ev.startLine}-${ev.endLine}`,
     ];
   }
 
   const id = `f_${hash(parts)}`;
-  const occurrenceId = `o_${hash([
-    id,
-    input.evidence.file,
-    String(input.evidence.startLine),
-    String(input.evidence.endLine),
-  ])}`;
+  const occurrenceId = `o_${hash([id, ev.file, String(ev.startLine), String(ev.endLine)])}`;
 
   return { id, occurrenceId, ruleFamily, structuralAnchor: structural, confidence };
 }

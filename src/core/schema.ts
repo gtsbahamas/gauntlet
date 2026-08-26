@@ -22,7 +22,15 @@ export const STAGES = ['stop-hook', 'pre-commit', 'branch', 'project'] as const;
 export const REVIEW_OUTCOMES = ['clean', 'findings', 'inconclusive'] as const;
 export const GATE_DECISIONS = ['pass', 'block', 'warn'] as const;
 /** Was the cited evidence found exactly where the reviewer said it was? */
-export const EVIDENCE_STATUSES = ['exact', 'reanchored', 'unavailable'] as const;
+export const EVIDENCE_STATUSES = ['exact', 'reanchored', 'unavailable', 'observed'] as const;
+
+/**
+ * What a control was promised to do. Mirrors the effect classes in the
+ * `prove-every-action` skill, because a runtime finding IS a broken promise and
+ * the promise class is what tells a reader how to fix it.
+ */
+export const EFFECT_CLASSES = ['navigate', 'mutate', 'reveal', 'network', 'refuse'] as const;
+export type EffectClass = (typeof EFFECT_CLASSES)[number];
 
 export type Severity = (typeof SEVERITIES)[number];
 export type Confidence = (typeof CONFIDENCES)[number];
@@ -31,8 +39,30 @@ export type ReviewOutcome = (typeof REVIEW_OUTCOMES)[number];
 export type GateDecision = (typeof GATE_DECISIONS)[number];
 export type EvidenceStatus = (typeof EVIDENCE_STATUSES)[number];
 
-export const EvidenceSchema = z
+/**
+ * Evidence comes in two kinds, and they are grounded by different means.
+ *
+ * `source` is a citation into the reviewed code. Gauntlet checks it against the
+ * bundle, because a model that hallucinates a file hallucinates a line range to
+ * match. This is the original and remains the default: `kind` is optional here
+ * so every backend, fixture and report written before runtime evidence existed
+ * parses unchanged.
+ *
+ * `runtime` is a measurement taken while the software was running — a control
+ * was pressed and what a human could perceive was measured. It CANNOT be
+ * checked against a file bundle, because the defect is usually not in any one
+ * line: the specimen that motivated this is a button whose handler is perfect,
+ * whose state is consumed, and whose panel renders 1,900px below the fold. No
+ * source citation expresses that. The proof is the measurement.
+ *
+ * That difference is a trust boundary, not a formality — see
+ * `Reviewer.emitsRuntimeEvidence`. A backend that only reads code may not emit
+ * runtime evidence, or "I could not anchor this" becomes a way to skip
+ * anchoring.
+ */
+export const SourceEvidenceSchema = z
   .object({
+    kind: z.literal('source').optional(),
     file: z.string().min(1),
     startLine: z.number().int().positive(),
     endLine: z.number().int().positive(),
@@ -42,6 +72,39 @@ export const EvidenceSchema = z
     message: 'evidence.endLine must be >= evidence.startLine',
     path: ['endLine'],
   });
+
+export const RuntimeEvidenceSchema = z.object({
+  kind: z.literal('runtime'),
+  /** The route the surface was at. Part of identity: same control, two routes, two promises. */
+  route: z.string().min(1),
+  /** How the control was located. Diagnostic only — deliberately NOT part of identity. */
+  selector: z.string().min(1),
+  /** ARIA role or element role: button, link, tab, menuitem, switch, checkbox. */
+  role: z.string().min(1),
+  /** The accessible name — the words a human reads on the control. */
+  name: z.string().min(1),
+  /** The promise that was declared BEFORE pressing, per prove-every-action Phase 2. */
+  effectClass: z.enum(EFFECT_CLASSES),
+  /**
+   * The measurement, verbatim, in the units the user experiences. Not prose
+   * about the measurement: "trigger y=312, effect y=2459, viewport 600,
+   * scrollTop 0->0, intersectionRatio 0".
+   */
+  observed: z.string().min(1),
+  viewport: z
+    .object({ width: z.number().int().positive(), height: z.number().int().positive() })
+    .optional(),
+});
+
+/** Runtime first: it carries a required discriminator, source's is optional. */
+export const EvidenceSchema = z.union([RuntimeEvidenceSchema, SourceEvidenceSchema]);
+
+export type SourceEvidence = z.infer<typeof SourceEvidenceSchema>;
+export type RuntimeEvidence = z.infer<typeof RuntimeEvidenceSchema>;
+
+export function isRuntimeEvidence(e: z.infer<typeof EvidenceSchema>): e is RuntimeEvidence {
+  return (e as { kind?: string }).kind === 'runtime';
+}
 
 export const VerificationSchema = z.object({
   method: z.enum(['static', 'test', 'trace', 'formal', 'llm', 'none']),
@@ -125,6 +188,38 @@ export const VerdictRecordSchema = z.object({
 });
 
 export type Evidence = z.infer<typeof EvidenceSchema>;
+
+/**
+ * Where a finding lives, in one string, for either kind of evidence. Reports,
+ * annotations and warnings all need this and none of them should be branching
+ * on `kind` themselves.
+ */
+export function evidenceLocation(e: Evidence): string {
+  return isRuntimeEvidence(e) ? `${e.route} \u00b7 ${e.role} "${e.name}"` : `${e.file}:${e.startLine}`;
+}
+
+/**
+ * Sort key. Runtime findings sort by route then control name; source findings by
+ * path then line. The leading tag keeps the two families in stable blocks
+ * instead of interleaving a route with a file path.
+ */
+export function evidenceSortKey(e: Evidence): [string, string, number] {
+  return isRuntimeEvidence(e)
+    ? ['1-runtime', `${e.route}\u0000${e.name}`, 0]
+    : ['0-source', e.file, e.startLine];
+}
+
+/** Location with a full range where one exists. Used where a report has room. */
+export function evidenceRange(e: Evidence): string {
+  return isRuntimeEvidence(e)
+    ? `${e.route} \u00b7 ${e.role} "${e.name}" \u00b7 ${e.effectClass}`
+    : `${e.file}:${e.startLine}-${e.endLine}`;
+}
+
+/** The path-like namespace a verdict with `scope: "path"` matches against. */
+export function evidenceScopePath(e: Evidence): string {
+  return isRuntimeEvidence(e) ? e.route : e.file;
+}
 export type Verification = z.infer<typeof VerificationSchema>;
 export type RawFinding = z.infer<typeof RawFindingSchema>;
 export type Finding = z.infer<typeof FindingSchema>;

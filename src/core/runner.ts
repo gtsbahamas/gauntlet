@@ -32,7 +32,16 @@ import {
   meetsConfidence,
   type StagePolicy,
 } from './policy.js';
-import { SCHEMA_VERSION, type Finding, type RawFinding, type Report, type VerdictRecord } from './schema.js';
+import {
+  SCHEMA_VERSION,
+  evidenceLocation,
+  evidenceSortKey,
+  isRuntimeEvidence,
+  type Finding,
+  type RawFinding,
+  type Report,
+  type VerdictRecord,
+} from './schema.js';
 import type { RawOutput, Reviewer } from '../backends/types.js';
 import { isRepairable } from '../backends/types.js';
 
@@ -194,6 +203,22 @@ export async function runReview(opts: RunOptions): Promise<Report> {
   const seenOccurrences = new Set<string>();
 
   for (const raw of validation.findings) {
+    // The trust gate. Runtime evidence skips the bundle check by design, which
+    // makes it the obvious escape hatch for a model that could not ground a
+    // finding: relabel it `runtime` and walk past the validator that exists to
+    // catch invented file paths. Only a backend that actually ran the software
+    // may use it, and saying so is an explicit property on the backend, not
+    // something inferred from the payload it produced.
+    if (isRuntimeEvidence(raw.evidence) && opts.reviewer.emitsRuntimeEvidence !== true) {
+      invalidCount++;
+      warnings.push(
+        `discarded finding "${raw.title}": backend ${opts.reviewer.name} emitted runtime evidence ` +
+          'but does not declare emitsRuntimeEvidence; only a backend that ran the software may ' +
+          'skip source anchoring',
+      );
+      continue;
+    }
+
     const result = validateEvidence(raw, opts.request.bundle, opts.request.repoRoot);
     if (!result.valid) {
       invalidCount++;
@@ -202,7 +227,10 @@ export async function runReview(opts: RunOptions): Promise<Report> {
     }
     warnings.push(...result.notes);
 
-    const bundleFile = opts.request.bundle.files.find((f) => f.path === result.evidence.file);
+    const validated = result.evidence;
+    const bundleFile = isRuntimeEvidence(validated)
+      ? undefined
+      : opts.request.bundle.files.find((f) => f.path === validated.file);
     const identity = computeIdentity({
       type: raw.type,
       ruleId: raw.ruleId,
@@ -217,7 +245,7 @@ export async function runReview(opts: RunOptions): Promise<Report> {
       // one — which matters, because a later dismissal lands on all of them.
       warnings.push(
         `collapsed "${raw.title}" into an existing finding (${identity.id}) at ` +
-          `${result.evidence.file}:${result.evidence.startLine} — same rule family, same code`,
+          `${evidenceLocation(result.evidence)} — same rule family, same subject`,
       );
       continue;
     }
@@ -309,6 +337,9 @@ function compareFindings(a: Finding, b: Finding): number {
   const sa = SEVERITY_ORDER.indexOf(a.severity);
   const sb = SEVERITY_ORDER.indexOf(b.severity);
   if (sa !== sb) return sa - sb;
-  if (a.evidence.file !== b.evidence.file) return a.evidence.file < b.evidence.file ? -1 : 1;
-  return a.evidence.startLine - b.evidence.startLine;
+  const [ka, pa, la] = evidenceSortKey(a.evidence);
+  const [kb, pb, lb] = evidenceSortKey(b.evidence);
+  if (ka !== kb) return ka < kb ? -1 : 1;
+  if (pa !== pb) return pa < pb ? -1 : 1;
+  return la - lb;
 }

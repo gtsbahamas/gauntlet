@@ -14,6 +14,7 @@
 import type { ReviewBundle, BundleFile } from './context.js';
 import { normalizeRepoPath } from './context.js';
 import type { Evidence, EvidenceStatus, RawFinding } from './schema.js';
+import { isRuntimeEvidence } from './schema.js';
 
 export type EvidenceResult =
   | { valid: true; status: EvidenceStatus; evidence: Evidence; notes: string[] }
@@ -98,14 +99,45 @@ function sameLines(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
+/**
+ * Runtime evidence is grounded by the prover, not by Gauntlet.
+ *
+ * There is no file to check it against — that is the whole reason it exists.
+ * What can still be checked is that the measurement is present and says
+ * something, and that the backend claiming it is one that actually ran the
+ * software (`emitsRuntimeEvidence`, enforced by the runner before this point).
+ *
+ * Its status is `observed`, never `exact`. `exact` means "the snippet is where
+ * the reviewer said it is", which is a claim about a file and would be a lie
+ * here. A distinct status also means a reader can tell at a glance which
+ * findings were read out of code and which were watched happening.
+ */
+function validateRuntimeEvidence(finding: RawFinding): EvidenceResult {
+  const ev = finding.evidence;
+  if (!isRuntimeEvidence(ev)) {
+    return { valid: false, reason: 'internal: runtime validation called on source evidence' };
+  }
+  if (ev.observed.trim() === '') {
+    return {
+      valid: false,
+      reason:
+        `runtime evidence for "${ev.name}" (${ev.role}) on ${ev.route} carries no measurement; ` +
+        'a runtime claim with nothing measured is prose, not evidence',
+    };
+  }
+  return { valid: true, status: 'observed', evidence: ev, notes: [] };
+}
+
 export function validateEvidence(
   finding: RawFinding,
   bundle: ReviewBundle,
   repoRoot: string,
 ): EvidenceResult {
-  const rel = normalizeRepoPath(repoRoot, finding.evidence.file);
+  if (isRuntimeEvidence(finding.evidence)) return validateRuntimeEvidence(finding);
+  const src = finding.evidence;
+  const rel = normalizeRepoPath(repoRoot, src.file);
   if (rel === null) {
-    return { valid: false, reason: `evidence path resolves outside the repository: ${finding.evidence.file}` };
+    return { valid: false, reason: `evidence path resolves outside the repository: ${src.file}` };
   }
 
   const file = bundle.files.find((f) => f.path === rel);
@@ -117,27 +149,27 @@ export function validateEvidence(
     return {
       valid: true,
       status: 'unavailable',
-      evidence: { ...finding.evidence, file: rel, snippet: stripLineGutter(finding.evidence.snippet) },
+      evidence: { ...src, file: rel, snippet: stripLineGutter(src.snippet) },
       notes: [`evidence for ${rel} cannot be checked: the file is deleted in this change`],
     };
   }
 
-  const needle = normalizedNeedle(finding.evidence.snippet);
+  const needle = normalizedNeedle(src.snippet);
   if (needle.length === 0) {
     return { valid: false, reason: `evidence for ${rel} has an empty snippet; a claim with no snippet cannot be grounded` };
   }
 
-  const claimed = sliceNormalized(file, finding.evidence.startLine, finding.evidence.endLine);
+  const claimed = sliceNormalized(file, src.startLine, src.endLine);
   if (claimed.length > 0 && sameLines(claimed, needle)) {
     return {
       valid: true,
       status: 'exact',
       evidence: {
-        ...finding.evidence,
+        ...src,
         file: rel,
         // Substitute the real source. The reviewer's transcription may differ in
         // whitespace or carry a line-number gutter, and identity hashes this.
-        snippet: sourceAt(file, finding.evidence.startLine, finding.evidence.endLine),
+        snippet: sourceAt(file, src.startLine, src.endLine),
       },
       notes: [],
     };
@@ -147,17 +179,17 @@ export function validateEvidence(
   if (hits.length === 0) {
     return {
       valid: false,
-      reason: `evidence snippet does not appear anywhere in ${rel} (claimed lines ${finding.evidence.startLine}-${finding.evidence.endLine})`,
+      reason: `evidence snippet does not appear anywhere in ${rel} (claimed lines ${src.startLine}-${src.endLine})`,
     };
   }
 
   // Re-anchor to the occurrence nearest the claimed location: a reviewer that is
   // merely stale about line numbers is usually only stale by a little.
   const best = hits.reduce((a, b) =>
-    Math.abs(a.start - finding.evidence.startLine) <= Math.abs(b.start - finding.evidence.startLine) ? a : b,
+    Math.abs(a.start - src.startLine) <= Math.abs(b.start - src.startLine) ? a : b,
   );
   const notes = [
-    `evidence re-anchored in ${rel}: claimed ${finding.evidence.startLine}-${finding.evidence.endLine}, found ${best.start}-${best.end}`,
+    `evidence re-anchored in ${rel}: claimed ${src.startLine}-${src.endLine}, found ${best.start}-${best.end}`,
   ];
   if (hits.length > 1) {
     notes.push(`snippet occurs ${hits.length} times in ${rel}; anchored to the nearest occurrence`);
@@ -167,7 +199,7 @@ export function validateEvidence(
     valid: true,
     status: 'reanchored',
     evidence: {
-      ...finding.evidence,
+      ...src,
       file: rel,
       startLine: best.start,
       endLine: best.end,

@@ -30,6 +30,7 @@ import {
   isAlive,
 } from '../fixtures/fake-agents.js';
 import { cleanupRepos, commitAll, initGitRepo, makeRepo, SAMPLE_FILES } from '../fixtures/repo.js';
+import { src } from '../helpers/evidence.js';
 
 afterEach(cleanupRepos);
 
@@ -70,7 +71,7 @@ describe('a well-behaved agent', () => {
     expect(report.reviewOutcome).toBe('findings');
     expect(report.findings).toHaveLength(1);
     expect(report.findings[0]?.title).toBe('Reported by the stand-in agent');
-    expect(FILES).toContain(report.findings[0]?.evidence.file);
+    expect(FILES).toContain(src(report.findings[0]?.evidence).file);
     expect(report.findings[0]?.evidenceStatus).toBe('exact');
     expect(report.backend).toBe('cli:custom');
     expect(report.gateDecision).toBe('block');
@@ -101,8 +102,8 @@ describe('a well-behaved agent', () => {
     expect(report.invalidFindingCount).toBe(0);
     expect(report.findings).toHaveLength(1);
     // The report shows the real source, not the agent's transcription of it.
-    expect(report.findings[0]?.evidence.snippet).not.toMatch(/^\s*\d+\|/);
-    expect(report.findings[0]?.evidence.snippet).toBe("export const db = {");
+    expect(src(report.findings[0]?.evidence).snippet).not.toMatch(/^\s*\d+\|/);
+    expect(src(report.findings[0]?.evidence).snippet).toBe("export const db = {");
   });
 
   it('recovers on one repair attempt, and the repair prompt carries the parse error', async () => {

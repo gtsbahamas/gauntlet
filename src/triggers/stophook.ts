@@ -26,7 +26,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { review, type ReviewOptions } from '../commands/review.js';
-import type { Report } from '../core/schema.js';
+import { evidenceRange, type Report } from '../core/schema.js';
 import { REENTRANCY_ENV } from '../backends/cli.js';
 
 /** The subset of the host payload this adapter reads. Extra keys are ignored. */
@@ -107,7 +107,7 @@ export function blockingReason(report: Report): string {
   for (const f of blocking) {
     lines.push(
       `${f.severity.toUpperCase()}  ${f.title}`,
-      `  ${f.evidence.file}:${f.evidence.startLine}-${f.evidence.endLine}  [${f.ruleId}]`,
+      `  ${evidenceRange(f.evidence)}  [${f.ruleId}]`,
       `  ${f.claim}`,
     );
     if (f.suggestion.trim() !== '') lines.push(`  fix: ${f.suggestion}`);

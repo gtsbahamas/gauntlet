@@ -4,7 +4,7 @@
  * review says "inconclusive" in the first line, because a gate that hides its
  * own failures is a gate nobody should trust.
  */
-import type { Finding, Report } from '../core/schema.js';
+import { evidenceRange, isRuntimeEvidence, type Finding, type Report } from '../core/schema.js';
 
 const SEVERITY_LABEL: Record<Finding['severity'], string> = {
   critical: 'CRITICAL',
@@ -52,15 +52,20 @@ export function renderTerminal(report: Report, options: TerminalOptions = {}): s
     lines.push('');
     lines.push(`${SEVERITY_LABEL[finding.severity]}  ${finding.title}`);
     lines.push(
-      `  ${finding.evidence.file}:${finding.evidence.startLine}-${finding.evidence.endLine}` +
+      `  ${evidenceRange(finding.evidence)}` +
         `  [${finding.ruleId}] ${finding.id}` +
         (finding.evidenceStatus === 'exact' ? '' : `  (evidence ${finding.evidenceStatus})`),
     );
     lines.push(`  ${finding.claim}`);
     if (finding.suggestion.trim() !== '') lines.push(`  fix: ${finding.suggestion}`);
     if (options.verbose === true) {
-      for (const snippetLine of finding.evidence.snippet.split('\n')) {
-        lines.push(`  | ${snippetLine}`);
+      // Runtime findings carry a measurement instead of a snippet; both are
+      // "the raw thing behind the claim", so verbose prints whichever exists.
+      const raw = isRuntimeEvidence(finding.evidence)
+        ? finding.evidence.observed
+        : finding.evidence.snippet;
+      for (const rawLine of raw.split('\n')) {
+        lines.push(`  | ${rawLine}`);
       }
     }
     lines.push(`  dismiss: gauntlet dismiss ${finding.id} --reason "..."`);

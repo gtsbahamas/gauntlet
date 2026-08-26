@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { VerdictRecordSchema, SCHEMA_VERSION, type Finding, type VerdictRecord } from './schema.js';
+import { VerdictRecordSchema, SCHEMA_VERSION, type Finding, type VerdictRecord, evidenceScopePath } from './schema.js';
 
 export const DEFAULT_MEMORY_PATH = '.gauntlet/memory.jsonl';
 
@@ -122,7 +122,9 @@ function matchesScope(record: VerdictRecord, finding: Finding): boolean {
     case 'path': {
       if (record.path === undefined) return false;
       const p = record.path.replace(/\/+$/, '');
-      const f = finding.evidence.file;
+      // Source evidence matches by repo path, runtime evidence by route. They
+      // cannot collide: a route starts with "/", a repo-relative path does not.
+      const f = evidenceScopePath(finding.evidence);
       return f === p || f.startsWith(`${p}/`);
     }
     case 'rule':

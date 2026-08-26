@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { isDirectInvocation, runCli } from '../../src/cli.js';
 import { loadMemory } from '../../src/core/memory.js';
 import { cleanupRepos, commitAll, git, initGitRepo, makeRepo, SAMPLE_FILES, writeFiles } from '../fixtures/repo.js';
+import { src } from '../helpers/evidence.js';
 
 afterEach(cleanupRepos);
 
@@ -269,7 +270,7 @@ describe('flag parsing', () => {
       '--no-write',
     ]);
     const report = JSON.parse(result.stdout);
-    for (const f of report.findings) expect(['src/user.ts', 'src/db.ts']).toContain(f.evidence.file);
+    for (const f of report.findings) expect(['src/user.ts', 'src/db.ts']).toContain(src(f.evidence).file);
   });
 
   it('still refuses a value flag left dangling at the end', async () => {
@@ -323,7 +324,7 @@ describe('git-backed stages', () => {
     ]);
     const report = JSON.parse(result.stdout);
     expect(report.findings.length).toBeGreaterThan(0);
-    for (const f of report.findings) expect(f.evidence.file).toBe('src/added.ts');
+    for (const f of report.findings) expect(src(f.evidence).file).toBe('src/added.ts');
   });
 
   it('reviews the branch delta against the merge base', async () => {
@@ -345,7 +346,7 @@ describe('git-backed stages', () => {
     ]);
     const report = JSON.parse(result.stdout);
     expect(report.stage).toBe('branch');
-    for (const f of report.findings) expect(f.evidence.file).toBe('src/feature.ts');
+    for (const f of report.findings) expect(src(f.evidence).file).toBe('src/feature.ts');
   });
 
   it('refuses to let a branch dismiss the finding it just introduced', async () => {

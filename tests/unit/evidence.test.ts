@@ -3,6 +3,8 @@ import { validateEvidence } from '../../src/core/evidence.js';
 import type { ReviewBundle } from '../../src/core/context.js';
 import type { RawFinding } from '../../src/core/schema.js';
 import { SAMPLE_FILES } from '../fixtures/repo.js';
+import { src } from '../helpers/evidence.js';
+import type { SourceEvidence } from '../../src/core/schema.js';
 
 const REPO = '/repo';
 
@@ -29,7 +31,7 @@ function bundle(extra: Partial<ReviewBundle> = {}): ReviewBundle {
   };
 }
 
-function finding(over: Partial<RawFinding['evidence']> = {}): RawFinding {
+function finding(over: Partial<SourceEvidence> = {}): RawFinding {
   return {
     type: 'security',
     severity: 'high',
@@ -69,7 +71,7 @@ describe('evidence validation', () => {
     expect(result.valid).toBe(true);
     if (result.valid) {
       expect(result.status).toBe('reanchored');
-      expect(result.evidence.startLine).toBe(4);
+      expect(src(result.evidence).startLine).toBe(4);
       expect(result.notes.join(' ')).toMatch(/re-anchored/);
     }
   });
@@ -115,13 +117,13 @@ describe('evidence validation', () => {
   it('normalizes an absolute path back to a repo-relative one', () => {
     const result = validateEvidence(finding({ file: '/repo/src/user.ts' }), bundle(), REPO);
     expect(result.valid).toBe(true);
-    if (result.valid) expect(result.evidence.file).toBe('src/user.ts');
+    if (result.valid) expect(src(result.evidence).file).toBe('src/user.ts');
   });
 
   it('normalizes a ./-prefixed path', () => {
     const result = validateEvidence(finding({ file: './src/user.ts' }), bundle(), REPO);
     expect(result.valid).toBe(true);
-    if (result.valid) expect(result.evidence.file).toBe('src/user.ts');
+    if (result.valid) expect(src(result.evidence).file).toBe('src/user.ts');
   });
 
   it('anchors to the occurrence nearest the claimed location when a snippet repeats', () => {
@@ -139,7 +141,7 @@ describe('evidence validation', () => {
     );
     expect(result.valid).toBe(true);
     if (result.valid) {
-      expect(result.evidence.startLine).toBe(4);
+      expect(src(result.evidence).startLine).toBe(4);
       expect(result.notes.join(' ')).toMatch(/occurs 2 times/);
     }
   });

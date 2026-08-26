@@ -12,7 +12,13 @@
  * report — not this file — remains the machine-readable output.
  */
 import { isBlocking, type StagePolicy } from '../core/policy.js';
-import type { Finding, Report } from '../core/schema.js';
+import {
+  evidenceLocation,
+  evidenceRange,
+  isRuntimeEvidence,
+  type Finding,
+  type Report,
+} from '../core/schema.js';
 
 export type AnnotationLevel = 'error' | 'warning' | 'notice';
 
@@ -38,12 +44,20 @@ export function annotationLevel(finding: Finding, policy: StagePolicy): Annotati
  */
 export function renderAnnotation(finding: Finding, policy: StagePolicy): string {
   const level = annotationLevel(finding, policy);
-  const props = [
-    `file=${escapeProperty(finding.evidence.file)}`,
-    `line=${finding.evidence.startLine}`,
-    `endLine=${finding.evidence.endLine}`,
-    `title=${escapeProperty(`gauntlet ${finding.severity}: ${finding.title}`)}`,
-  ].join(',');
+  // A runtime finding has no file to annotate. GitHub attaches a file-less
+  // annotation to the workflow run instead of to a line, which is the honest
+  // rendering: pointing it at the JSX that renders the control would blame a
+  // line that is not wrong. The location still reaches the reader in the body.
+  const props = (
+    isRuntimeEvidence(finding.evidence)
+      ? [`title=${escapeProperty(`gauntlet ${finding.severity}: ${finding.title}`)}`]
+      : [
+          `file=${escapeProperty(finding.evidence.file)}`,
+          `line=${finding.evidence.startLine}`,
+          `endLine=${finding.evidence.endLine}`,
+          `title=${escapeProperty(`gauntlet ${finding.severity}: ${finding.title}`)}`,
+        ]
+  ).join(',');
 
   const body = [
     finding.claim,
@@ -96,7 +110,7 @@ export function renderJobSummary(report: Report): string {
   } else {
     lines.push('| Severity | Finding | Location | Rule |', '| --- | --- | --- | --- |');
     for (const f of report.findings) {
-      const location = `\`${f.evidence.file}:${f.evidence.startLine}\``;
+      const location = `\`${evidenceLocation(f.evidence)}\``;
       lines.push(
         `| ${f.severity} | ${escapeCell(f.title)} | ${location} | \`${escapeCell(f.ruleId)}\` |`,
       );
@@ -106,7 +120,7 @@ export function renderJobSummary(report: Report): string {
       lines.push(
         `#### ${f.severity.toUpperCase()} — ${f.title}`,
         '',
-        `\`${f.evidence.file}:${f.evidence.startLine}-${f.evidence.endLine}\``,
+        `\`${evidenceRange(f.evidence)}\``,
         '',
         f.claim,
         '',

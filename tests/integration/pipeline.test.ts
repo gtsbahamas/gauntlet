@@ -21,6 +21,7 @@ import { STAGE_DEFAULTS } from '../../src/core/policy.js';
 import { STAGES, type Stage } from '../../src/core/schema.js';
 import type { FakeFixture } from '../../src/backends/fake.js';
 import { cleanupRepos, makeRepo, SAMPLE_FILES } from '../fixtures/repo.js';
+import { src } from '../helpers/evidence.js';
 
 afterEach(cleanupRepos);
 
@@ -58,7 +59,7 @@ describe('happy path', () => {
       expect(finding.ruleId).toBe('llm/quality-general');
       expect(finding.evidenceStatus).toBe('exact');
       expect(finding.provenance?.backend).toBe('fake');
-      expect(FILES).toContain(finding.evidence.file);
+      expect(FILES).toContain(src(finding.evidence).file);
     }
   });
 
@@ -447,8 +448,8 @@ describe('hosted assay end to end', () => {
 
     expect(result.report.findings).toHaveLength(1);
     const finding = result.report.findings[0]!;
-    expect(finding.evidence.file).toBe('src/user.ts');
-    expect(finding.evidence.startLine).toBe(sqlLine);
+    expect(src(finding.evidence).file).toBe('src/user.ts');
+    expect(src(finding.evidence).startLine).toBe(sqlLine);
     // Not "reanchored", not dropped: the snippet is at the line it was cited at.
     expect(finding.evidenceStatus).toBe('exact');
     expect(finding.verification).toEqual({

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { computeIdentity, findStructuralAnchor, normalizeRuleFamily } from '../../src/core/identity.js';
-import type { Evidence } from '../../src/core/schema.js';
+import type { Evidence, SourceEvidence } from '../../src/core/schema.js';
 
 const ORIGINAL = [
   "import { db } from './db';",
@@ -19,11 +19,11 @@ const ORIGINAL = [
 
 const SNIPPET = '  const row = db.query(`SELECT * FROM users WHERE id = ${id}`);';
 
-function evidence(over: Partial<Evidence> = {}): Evidence {
+function evidence(over: Partial<SourceEvidence> = {}): Evidence {
   return { file: 'src/user.ts', startLine: 4, endLine: 4, snippet: SNIPPET, ...over };
 }
 
-function idOf(content: string, ev: Partial<Evidence> = {}, type = 'security', ruleId?: string): string {
+function idOf(content: string, ev: Partial<SourceEvidence> = {}, type = 'security', ruleId?: string): string {
   return computeIdentity({
     type,
     ...(ruleId !== undefined ? { ruleId } : {}),

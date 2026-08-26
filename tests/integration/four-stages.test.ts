@@ -17,6 +17,7 @@ import { Readable } from 'node:stream';
 import { runCli } from '../../src/cli.js';
 import type { Report } from '../../src/core/schema.js';
 import { cleanupRepos, commitAll, initGitRepo, makeRepo, SAMPLE_FILES, writeFiles } from '../fixtures/repo.js';
+import { src } from '../helpers/evidence.js';
 
 afterEach(cleanupRepos);
 
@@ -75,7 +76,7 @@ describe('all four stages, one engine', () => {
     const project = await reviewStage(repo, 'project');
 
     const scoped = (r: Report): string[] =>
-      [...new Set(r.findings.map((f) => f.evidence.file))].sort();
+      [...new Set(r.findings.map((f) => src(f.evidence).file))].sort();
 
     // pre-commit sees the staged file; the unstaged one is work the author
     // chose not to commit.

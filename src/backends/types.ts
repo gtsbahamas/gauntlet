@@ -49,6 +49,19 @@ export interface Reviewer {
    * from code anchors instead.
    */
   readonly ruleIdsAreStable?: boolean;
+  /**
+   * True only for a backend that actually RAN the software and measured it — a
+   * browser prover, an instrumented harness. Such a backend may emit
+   * `kind: 'runtime'` evidence, which Gauntlet cannot check against the file
+   * bundle because the defect is a behaviour, not a line.
+   *
+   * It defaults false, and the runner rejects runtime evidence from any backend
+   * that leaves it false. Without that gate, "I could not anchor this" becomes
+   * the escape hatch from anchoring: a model that failed to ground a finding
+   * would relabel it `runtime` and walk straight past the validator that exists
+   * precisely to catch invented file paths.
+   */
+  readonly emitsRuntimeEvidence?: boolean;
   review(request: ReviewRequest, policy: StagePolicy): Promise<RawOutput>;
 }
 
