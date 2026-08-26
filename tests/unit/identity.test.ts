@@ -243,23 +243,51 @@ describe('identity confidence degrades explicitly', () => {
 });
 
 describe('rule families', () => {
-  it('keeps an explicit ruleId', () => {
-    expect(normalizeRuleFamily('security', 'security/sql-injection')).toBe('security/sql-injection');
-  });
-
   it('assigns a deterministic fallback family to freeform findings', () => {
     expect(normalizeRuleFamily('security')).toBe('llm/security-general');
     expect(normalizeRuleFamily('Code Quality')).toBe('llm/code-quality-general');
   });
 
-  it('makes the fallback family part of identity, so rule-scoped dismissal works', () => {
-    const withRule = computeIdentity({
+  it('DISCARDS a model-invented ruleId, because models do not reproduce them', () => {
+    // Measured against the live Claude CLI on 2026-08-26: byte-identical
+    // evidence for one SQL injection came back as
+    // `security/sql-injection-string-interpolation` on one run and
+    // `security/sql-injection` on the next. Trusting either would have made the
+    // dismissal recorded on the first run stop matching on the second.
+    expect(normalizeRuleFamily('security', 'security/sql-injection-string-interpolation')).toBe(
+      'llm/security-general',
+    );
+    expect(normalizeRuleFamily('security', 'security/sql-injection')).toBe('llm/security-general');
+  });
+
+  it('gives the same identity to the same defect however the model names its rule', () => {
+    const runOne = computeIdentity({
+      type: 'security',
+      ruleId: 'security/sql-injection-string-interpolation',
+      evidence: evidence(),
+      fileContent: ORIGINAL,
+    });
+    const runTwo = computeIdentity({
       type: 'security',
       ruleId: 'security/sql-injection',
       evidence: evidence(),
       fileContent: ORIGINAL,
     });
-    expect(withRule.ruleFamily).toBe('security/sql-injection');
-    expect(withRule.id).not.toBe(idOf(ORIGINAL));
+    expect(runOne.id).toBe(runTwo.id);
+    expect(runOne.ruleFamily).toBe('llm/security-general');
+  });
+
+  it('honours a ruleId from a backend that declares its rule ids are stable', () => {
+    // A static analyzer's `no-unused-vars` IS reproducible, and using it makes
+    // rule-scoped dismissal sharper than the type-derived family.
+    const stable = computeIdentity({
+      type: 'security',
+      ruleId: 'security/sql-injection',
+      evidence: evidence(),
+      fileContent: ORIGINAL,
+      ruleIdsAreStable: true,
+    });
+    expect(stable.ruleFamily).toBe('security/sql-injection');
+    expect(stable.id).not.toBe(idOf(ORIGINAL));
   });
 });

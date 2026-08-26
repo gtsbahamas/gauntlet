@@ -156,7 +156,7 @@ Two levels:
 
 ```
 logical finding id (`id`):
-  normalized rule family or type
+  stable rule family (see below)
   structural symbol anchor when available (nearest enclosing declaration,
     qualified by its container: `UserRepo.load`)
   normalized snippet anchor (whitespace- and newline-collapsed)
@@ -164,6 +164,16 @@ logical finding id (`id`):
 occurrence id (`occurrenceId`):
   logical finding id + current file path + current evidence range
 ```
+
+**A model-supplied `ruleId` is not identity material and is discarded.** It
+looks structured, but it is generated text and it does not reproduce: measured
+against the live Claude CLI on 2026-08-26, one SQL injection with byte-identical
+evidence came back as `security/sql-injection-string-interpolation` on one run
+and `security/sql-injection` on the next, which changed the logical id and broke
+a dismissal recorded minutes earlier. Model-class backends therefore always get
+the deterministic `llm/<type>-general` family. A backend that declares
+`ruleIdsAreStable` — a static analyzer, a formal checker — has its rule id
+honoured, because `no-unused-vars` genuinely is the same string every time.
 
 Identity confidence degrades explicitly rather than silently:
 
@@ -391,6 +401,16 @@ nothing already approved was reversed.
 | **The self-dismissal laundering rule** | A PR must not create a dismissal and then use it to hide its own finding — a real attack on the memory trust model the original spec did not cover |
 | **`schemaVersion` on every public schema** | Versioning the contract from day one is far cheaper than retrofitting it |
 | **`reviewOutcome` / `gateDecision` split** | Resolves the open question Claude raised: one flaky finding among six should not be able to poison a fast stage, but a strict stage must still be able to block |
+
+**2026-08-26 — measured correction, from running a real agent.** The identity
+rule "prose never enters the hash" was implemented, but a model-invented
+`ruleId` was still being trusted as though it came from a static analyzer. Three
+live Claude CLI runs over one 9-line file showed the same defect renamed between
+runs, which was enough to change the logical id and lose a dismissal. Rule ids
+are now honoured only from backends that declare them stable; everything else is
+keyed on the code anchors. The same three runs confirmed the rest of the design
+holds: identical logical ids across independent invocations whose titles and
+claims all differed.
 
 Trimmed rather than adopted: the brief's branch-merge and concurrent-write
 memory matrices. The memory file is append-only JSONL under git, so

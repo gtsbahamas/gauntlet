@@ -38,6 +38,13 @@ export interface IdentityInput {
   ruleId?: string | undefined;
   evidence: Evidence;
   fileContent?: string | undefined;
+  /**
+   * Whether this backend's ruleIds are stable across runs. A static analyzer's
+   * `no-unused-vars` is; a model's invented `security/sql-injection-string-
+   * interpolation` is not — the same model called the same defect
+   * `security/sql-injection` on the next run. Defaults to false.
+   */
+  ruleIdsAreStable?: boolean | undefined;
 }
 
 const MIN_STRONG_ANCHOR_CHARS = 24;
@@ -51,8 +58,19 @@ function hash(parts: string[]): string {
   return h.digest('hex').slice(0, 16);
 }
 
-export function normalizeRuleFamily(type: string, ruleId?: string): string {
-  if (ruleId && ruleId.trim() !== '') {
+/**
+ * The rule family that identity is keyed on.
+ *
+ * A model-supplied ruleId is DISCARDED here, deliberately. It looks structured,
+ * but it is generated text: measured on a live Claude CLI run, the same defect
+ * with byte-identical evidence came back as
+ * `security/sql-injection-string-interpolation` on one run and
+ * `security/sql-injection` on the next. Feeding that into the hash reintroduces
+ * exactly the instability that banning the prose `claim` was meant to remove,
+ * and a dismissal recorded on Monday stops matching on Tuesday.
+ */
+export function normalizeRuleFamily(type: string, ruleId?: string, ruleIdsAreStable = false): string {
+  if (ruleIdsAreStable && ruleId && ruleId.trim() !== '') {
     return ruleId.trim().toLowerCase().replace(/\s+/g, '-');
   }
   const t = type
@@ -131,7 +149,7 @@ export function findStructuralAnchor(content: string, line: number): string | nu
 }
 
 export function computeIdentity(input: IdentityInput): Identity {
-  const ruleFamily = normalizeRuleFamily(input.type, input.ruleId);
+  const ruleFamily = normalizeRuleFamily(input.type, input.ruleId, input.ruleIdsAreStable ?? false);
   const anchor = snippetAnchor(input.evidence.snippet);
   const structural =
     input.fileContent !== undefined

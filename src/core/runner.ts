@@ -96,6 +96,10 @@ export async function runReview(opts: RunOptions): Promise<Report> {
     return finish([], 0, 0, true);
   }
 
+  // Backend notes are surfaced before any early return: a run that timed out
+  // still needs to say it was using an unverified preset.
+  warnings.push(...(output.warnings ?? []));
+
   if (output.timedOut) {
     errors.push(
       `backend ${opts.reviewer.name} timed out after ${opts.policy.timeoutMs}ms; a timeout is never a clean review`,
@@ -181,6 +185,7 @@ export async function runReview(opts: RunOptions): Promise<Report> {
       ruleId: raw.ruleId,
       evidence: result.evidence,
       fileContent: bundleFile?.status === 'present' ? bundleFile.content : undefined,
+      ruleIdsAreStable: opts.reviewer.ruleIdsAreStable ?? false,
     });
 
     if (seenOccurrences.has(identity.occurrenceId)) {

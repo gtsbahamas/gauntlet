@@ -64,7 +64,9 @@ describe('happy path', () => {
     const { report, exitCode } = await run('critical-finding');
     expect(report.gateDecision).toBe('block');
     expect(report.findings[0]?.severity).toBe('critical');
-    expect(report.findings[0]?.ruleId).toBe('security/command-injection');
+    // The fixture supplied its own ruleId; a model-class backend does not get to
+    // set identity material, so it is normalized to the stable family.
+    expect(report.findings[0]?.ruleId).toBe('llm/security-general');
     expect(exitCode).toBe(1);
   });
 

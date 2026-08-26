@@ -210,6 +210,75 @@ describe('gauntlet dismiss', () => {
   });
 });
 
+describe('flag parsing', () => {
+  it('accepts a space-separated value, which is the form the terminal output tells people to type', async () => {
+    const repo = makeRepo(SAMPLE_FILES);
+    const result = await runCli([
+      'dismiss',
+      'f_1234567890abcdef',
+      '--repo',
+      repo,
+      '--reason',
+      'the id is an internal integer, never user input',
+    ]);
+    expect(result.exitCode).toBe(0);
+    const { records } = loadMemory(path.join(repo, '.gauntlet/memory.jsonl'));
+    expect(records[0]?.reason).toBe('the id is an internal integer, never user input');
+  });
+
+  it('accepts the --flag=value form for the same flag', async () => {
+    const repo = makeRepo(SAMPLE_FILES);
+    await runCli(['dismiss', 'f_1', `--repo=${repo}`, '--reason=short and equal']);
+    const { records } = loadMemory(path.join(repo, '.gauntlet/memory.jsonl'));
+    expect(records[0]?.reason).toBe('short and equal');
+  });
+
+  it('does not let a boolean flag swallow the next argument', async () => {
+    const repo = makeRepo(SAMPLE_FILES);
+    // --json takes no value; src/user.ts must stay a positional, not become one.
+    const result = await runCli([
+      'review',
+      '--repo',
+      repo,
+      '--stage',
+      'project',
+      '--fixture',
+      'findings',
+      '--json',
+      '--no-write',
+    ]);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout).stage).toBe('project');
+  });
+
+  it('collects a repeated space-separated flag', async () => {
+    const repo = makeRepo(SAMPLE_FILES);
+    const result = await runCli([
+      'review',
+      '--repo',
+      repo,
+      '--stage',
+      'pre-commit',
+      '--fixture',
+      'findings',
+      '--file',
+      'src/user.ts',
+      '--file',
+      'src/db.ts',
+      '--json',
+      '--no-write',
+    ]);
+    const report = JSON.parse(result.stdout);
+    for (const f of report.findings) expect(['src/user.ts', 'src/db.ts']).toContain(f.evidence.file);
+  });
+
+  it('still refuses a value flag left dangling at the end', async () => {
+    const result = await runCli(['dismiss', 'f_1', '--reason']);
+    expect(result.exitCode).toBe(3);
+    expect(result.stderr).toMatch(/requires a value/);
+  });
+});
+
 describe('usage', () => {
   it('prints usage for --help and exits 0', async () => {
     const result = await runCli(['--help']);

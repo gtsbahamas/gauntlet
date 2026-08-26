@@ -39,10 +39,34 @@ function normalizedLines(content: string): NormalizedLine[] {
 }
 
 function normalizedNeedle(snippet: string): string[] {
-  return snippet
+  return stripLineGutter(snippet)
     .split('\n')
     .map(normalizeLine)
     .filter((l) => l !== '');
+}
+
+const GUTTER = /^\s*\d{1,6}\s*[|:]\s?/;
+
+/**
+ * Reviewers are shown the bundle with a `  12| ` line-number gutter so they can
+ * cite ranges accurately, and some of them copy the gutter into the snippet.
+ * Strip it — but only when EVERY non-empty line carries one, so a genuine line
+ * of source that happens to start with `12|` is never mangled.
+ */
+export function stripLineGutter(snippet: string): string {
+  const lines = snippet.split('\n');
+  const populated = lines.filter((l) => l.trim() !== '');
+  if (populated.length === 0) return snippet;
+  if (!populated.every((l) => GUTTER.test(l))) return snippet;
+  return lines.map((l) => (l.trim() === '' ? l : l.replace(GUTTER, ''))).join('\n');
+}
+
+/** The literal source at a resolved range, so a report never shows a transcription. */
+function sourceAt(file: BundleFile, startLine: number, endLine: number): string {
+  return file.content
+    .split('\n')
+    .slice(startLine - 1, endLine)
+    .join('\n');
 }
 
 function findAll(haystack: NormalizedLine[], needle: string[]): Array<{ start: number; end: number }> {
@@ -93,7 +117,7 @@ export function validateEvidence(
     return {
       valid: true,
       status: 'unavailable',
-      evidence: { ...finding.evidence, file: rel },
+      evidence: { ...finding.evidence, file: rel, snippet: stripLineGutter(finding.evidence.snippet) },
       notes: [`evidence for ${rel} cannot be checked: the file is deleted in this change`],
     };
   }
@@ -105,7 +129,18 @@ export function validateEvidence(
 
   const claimed = sliceNormalized(file, finding.evidence.startLine, finding.evidence.endLine);
   if (claimed.length > 0 && sameLines(claimed, needle)) {
-    return { valid: true, status: 'exact', evidence: { ...finding.evidence, file: rel }, notes: [] };
+    return {
+      valid: true,
+      status: 'exact',
+      evidence: {
+        ...finding.evidence,
+        file: rel,
+        // Substitute the real source. The reviewer's transcription may differ in
+        // whitespace or carry a line-number gutter, and identity hashes this.
+        snippet: sourceAt(file, finding.evidence.startLine, finding.evidence.endLine),
+      },
+      notes: [],
+    };
   }
 
   const hits = findAll(normalizedLines(file.content), needle);
@@ -131,7 +166,13 @@ export function validateEvidence(
   return {
     valid: true,
     status: 'reanchored',
-    evidence: { ...finding.evidence, file: rel, startLine: best.start, endLine: best.end },
+    evidence: {
+      ...finding.evidence,
+      file: rel,
+      startLine: best.start,
+      endLine: best.end,
+      snippet: sourceAt(file, best.start, best.end),
+    },
     notes,
   };
 }

@@ -17,7 +17,7 @@ only "done" if it has passing tests behind it.
 | 7 | stage policies | done | `src/core/policy.ts` |
 | 8 | fake reviewer backend | done | `src/backends/fake.ts` |
 | 9 | shared runner and report output | done | `src/core/runner.ts`, `src/output/` |
-| 10 | CLI backend and process controls | not started | `src/backends/cli.ts` |
+| 10 | CLI backend and process controls | done | `src/backends/cli.ts`, `presets.ts`, `prompt.ts`, `src/core/worktree.ts` |
 | 11 | pre-commit trigger | partial — scope resolution and policy exist; the hook adapter does not | `src/triggers/precommit.ts` |
 | 12 | branch/CI trigger | partial — merge-base scope and protected memory exist; no workflow file | `src/triggers/branch.ts` |
 | 13 | stop-hook adapters | not started | `src/triggers/stophook.ts` |
@@ -35,6 +35,17 @@ fake backend -> ReviewRequest/context -> extraction -> schema validation
 ```
 
 208 tests pass; `tsc --noEmit` is clean.
+
+**Slice 2 (step 10) is complete and closed:** the CLI backend runs a real agent
+CLI as a contained subprocess. 252 tests pass, including 26 that drive genuine
+Node subprocesses rather than a mocked `spawn` — process-group termination with a
+verified-dead grandchild, output caps, environment allowlisting, worktree
+mutation detection, and the repair round trip.
+
+Verified against the live `claude` CLI on 2026-08-26 (not a fixture): it found
+the SQL injection and the plaintext password comparison in a seeded repo, cited
+evidence that validated `exact` against the bundle, exited 1, and left
+`git status` empty.
 
 ## What "done" means for the remaining steps
 
@@ -104,6 +115,26 @@ nothing.
 repository without explicit policy. v1 skips all of them and records why, because
 distinguishing an inside-link from an outside-link is a race against the
 filesystem, not a check.
+
+**A model-supplied `ruleId` is discarded rather than trusted.** Found by running
+the real thing: three live `claude` runs over one 9-line file named the same SQL
+injection `security/sql-injection-string-interpolation` once and
+`security/sql-injection` the next time, with byte-identical evidence. That alone
+changed the logical id and lost a dismissal recorded ninety seconds earlier. The
+`Reviewer` interface now carries `ruleIdsAreStable`, false by default; only a
+backend that declares otherwise (a static analyzer, a formal checker) gets its
+rule id into the hash. The same three runs are also the proof the rest works:
+three different titles, one identical logical id.
+
+**Backends can attach warnings to a report.** `RawOutput.warnings` exists so the
+copilot preset — whose flags could not be read from an installed binary — says so
+in every report that uses it, instead of failing mysteriously at commit time.
+
+**The CLI arg parser accepts `--flag value`, not only `--flag=value`.** Also
+found by using it: the terminal output tells people to run
+`gauntlet dismiss <id> --reason "..."`, and that exact command was rejected.
+Value-taking flags are declared explicitly so a boolean flag can never swallow
+the next argument.
 
 **The stop-hook scope includes untracked files.** `git diff HEAD` sees tracked
 files only, so a turn whose whole contribution was a brand new file would have

@@ -16,6 +16,7 @@ import { parseConfig, resolvePolicy, type GauntletConfig, type PolicyOverride } 
 import { runReview } from '../core/runner.js';
 import type { Report, Stage, VerdictRecord } from '../core/schema.js';
 import { FakeReviewer, type FakeFixture } from '../backends/fake.js';
+import { CliReviewer } from '../backends/cli.js';
 import type { Reviewer } from '../backends/types.js';
 import { exitCodeForReport, type ExitCode } from '../output/exit-codes.js';
 import { toJson } from '../output/json.js';
@@ -74,9 +75,24 @@ function selectReviewer(opts: ReviewOptions, config: GauntletConfig | undefined)
   if (name === 'fake') {
     return new FakeReviewer(opts.fixture !== undefined ? { fixture: opts.fixture } : {});
   }
-  if (name === 'cli' || name === 'assay') {
+  if (name === 'cli') {
+    const cli = config?.cli;
+    // allowFileMutations lives on the cli config for discoverability, but it is
+    // a policy question; policy.ts is where the runner reads it from.
+    return new CliReviewer({
+      ...(cli?.provider !== undefined ? { provider: cli.provider } : {}),
+      ...(cli?.command !== undefined ? { command: cli.command } : {}),
+      ...(cli?.promptVia !== undefined ? { promptVia: cli.promptVia } : {}),
+      ...(cli?.model !== undefined ? { model: cli.model } : {}),
+      ...(cli?.envAllowlist !== undefined ? { envAllowlist: cli.envAllowlist } : {}),
+      ...(cli?.maxOutputBytes !== undefined ? { maxOutputBytes: cli.maxOutputBytes } : {}),
+      ...(cli?.killGraceMs !== undefined ? { killGraceMs: cli.killGraceMs } : {}),
+      ...(cli?.mutationIgnore !== undefined ? { mutationIgnore: cli.mutationIgnore } : {}),
+    });
+  }
+  if (name === 'assay') {
     throw new ConfigError(
-      `backend "${name}" is declared in the roadmap but not implemented in this build; use "fake" or supply a reviewer`,
+      `backend "assay" is declared in the roadmap but not implemented in this build; use "cli" or "fake"`,
     );
   }
   throw new ConfigError(`unknown backend "${name}"`);

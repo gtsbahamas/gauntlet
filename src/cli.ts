@@ -63,12 +63,40 @@ interface ParsedArgs {
   repeated: Map<string, string[]>;
 }
 
+/**
+ * Flags that take a value. Declared explicitly rather than guessed, so
+ * `--json src/a.ts` cannot silently swallow the path as the value of --json.
+ * Both `--reason=text` and `--reason text` work; the terminal output tells
+ * people to type the second form, so it had better.
+ */
+const VALUE_FLAGS = new Set([
+  'stage',
+  'repo',
+  'backend',
+  'fixture',
+  'base',
+  'file',
+  'timeout-ms',
+  'blocking',
+  'min-confidence',
+  'inconclusive',
+  'reason',
+  'verdict',
+  'scope',
+  'path',
+  'rule',
+  'occurrence',
+  'expires',
+  'model',
+]);
+
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const flags = new Map<string, string | true>();
   const repeated = new Map<string, string[]>();
   const positionals: string[] = [];
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
     if (!arg.startsWith('--')) {
       positionals.push(arg);
       continue;
@@ -76,7 +104,17 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     const body = arg.slice(2);
     const eq = body.indexOf('=');
     const key = eq === -1 ? body : body.slice(0, eq);
-    const value: string | true = eq === -1 ? true : body.slice(eq + 1);
+
+    let value: string | true;
+    if (eq !== -1) {
+      value = body.slice(eq + 1);
+    } else if (VALUE_FLAGS.has(key) && i + 1 < argv.length && !argv[i + 1]!.startsWith('--')) {
+      value = argv[i + 1]!;
+      i++;
+    } else {
+      value = true;
+    }
+
     flags.set(key, value);
     if (typeof value === 'string') {
       const list = repeated.get(key) ?? [];

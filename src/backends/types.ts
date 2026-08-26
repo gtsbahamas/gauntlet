@@ -22,10 +22,19 @@ export interface RawOutput {
    * invoked agent could not edit".
    */
   mutatedFiles: string[] | null;
+  /** Backend-level notes the report should carry (unverified preset, etc). */
+  warnings?: readonly string[];
 }
 
 export interface Reviewer {
   readonly name: string;
+  /**
+   * True only when this backend's ruleIds are reproducible across runs — a
+   * static analyzer or a formal checker. A model that invents a rule name each
+   * time must leave this false (the default) so finding identity is derived
+   * from code anchors instead.
+   */
+  readonly ruleIdsAreStable?: boolean;
   review(request: ReviewRequest, policy: StagePolicy): Promise<RawOutput>;
 }
 

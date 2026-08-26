@@ -42,6 +42,13 @@ export type { GauntletConfig, PolicyOverride, StagePolicy } from './core/policy.
 export { runReview } from './core/runner.js';
 export type { RunOptions } from './core/runner.js';
 export { FakeReviewer, FAKE_FIXTURES } from './backends/fake.js';
+export { CliReviewer, buildEnv } from './backends/cli.js';
+export type { CliReviewerOptions } from './backends/cli.js';
+export { CLI_PRESETS, BASE_ENV_ALLOWLIST, resolvePreset } from './backends/presets.js';
+export type { CliPreset, PromptTransport } from './backends/presets.js';
+export { buildReviewerPrompt } from './backends/prompt.js';
+export { snapshotWorktree, diffSnapshots } from './core/worktree.js';
+export type { WorktreeSnapshot } from './core/worktree.js';
 export type { FakeFixture, FakeReviewerOptions } from './backends/fake.js';
 export { isRepairable } from './backends/types.js';
 export type { RawOutput, RepairableReviewer, Reviewer } from './backends/types.js';

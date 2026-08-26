@@ -7,11 +7,12 @@ decided.
 
 MIT. Node 20+. Near-zero dependencies.
 
-> **Status: first vertical slice.** The complete pipeline runs deterministically
-> on the built-in fake backend. The CLI and Assay backends, the trigger adapters,
-> and `init`/`doctor` are not built yet — they exit 3 and say so. See
-> [`docs/implementation-plan.md`](docs/implementation-plan.md) for exactly what
-> is and is not done.
+> **Status: it reviews real code with a real agent.** The pipeline and the BYO
+> agent-CLI backend are built and tested; verified end to end against the live
+> `claude` CLI. The Assay backend, the trigger adapters (pre-commit hook, CI
+> workflow, stop-hook config), and `init`/`doctor` are not built yet — they exit
+> 3 and say so. See [`docs/implementation-plan.md`](docs/implementation-plan.md)
+> for exactly what is and is not done.
 
 ## Why
 
@@ -28,7 +29,7 @@ fixes — and a read-only tool is what a governed environment can actually appro
 
 ```bash
 npm install
-npm test              # 208 tests
+npm test              # 252 tests
 npm run typecheck
 npm run build
 
@@ -40,6 +41,33 @@ node dist/cli.js review --stage=pre-commit --fixture=malformed          # exits 
 # Then dismiss one and watch it disappear from every stage
 node dist/cli.js dismiss <finding-id> --reason "the id is internal, never user input"
 ```
+
+## Use a real reviewer
+
+Point Gauntlet at the coding agent you already pay for. Presets ship for the
+CLIs whose flags were read from their own `--help`; anything else is an argv
+array you supply.
+
+```json
+{ "version": 1, "backend": "cli", "cli": { "provider": "claude" } }
+```
+
+| Provider | Invocation | Verified |
+|---|---|---|
+| `claude` | `claude --print --output-format text --disallowedTools Edit,Write,…` | yes |
+| `codex` | `codex exec --sandbox read-only --skip-git-repo-check --color never -` | yes |
+| `copilot` | `copilot -p` | **no** — flags unread; the report says so on every run |
+| custom | your own `cli.command` argv array | — |
+
+```bash
+node dist/cli.js review --stage=pre-commit --file src/login.ts
+```
+
+What the child process gets: the prompt on **stdin** (never argv, which shows up
+in `ps`), an **allowlisted environment** rather than yours, its own **process
+group** so a timeout kills anything it spawned, a **capped** stdout, and a
+worktree **photographed before and after**. If it edits a file, the review is
+`inconclusive` and the report names the file.
 
 ## Commands
 
@@ -102,6 +130,21 @@ symbol and the normalized code, never on the reviewer's prose. Its
 `occurrenceId` says where that issue currently lives, so one defect copied into
 two places is one issue with two occurrences.
 
+Measured, not asserted. Three independent live `claude` runs over the same file:
+
+```
+run A  f_e35231e1f1873e22  "Password check compares plaintext values with ==="
+run B  f_e35231e1f1873e22  "Password comparison uses non-constant-time equality"
+run C  f_e35231e1f1873e22  "Password comparison uses non-constant-time equality"
+```
+
+Three different titles. One id. That is what a dismissal has to survive.
+
+A model's own `ruleId` is deliberately thrown away, for the same reason its prose
+is: in those runs one SQL injection was named `security/sql-injection` on one
+pass and `security/sql-injection-string-interpolation` on another. A backend that
+declares `ruleIdsAreStable` — a static analyzer — keeps its rule id.
+
 When identity confidence is low, Gauntlet creates a *new* finding rather than
 letting a weak match inherit someone else's dismissal.
 
@@ -121,10 +164,14 @@ report are still emitted.
   are treated as an injection surface.
 - **Secrets are redacted** from the bundle before the reviewer or the report sees
   them. Redaction is best-effort pattern matching, not a guarantee.
-- **Gauntlet does not sandbox your CLI agent.** When the CLI backend lands, an
-  invoked agent runs with the permissions your organisation already grants it.
-  Gauntlet detects worktree mutations and returns `inconclusive`, but "Gauntlet
-  did not edit" is not the same claim as "the agent could not edit."
+- **Gauntlet does not sandbox your CLI agent.** An invoked agent runs with the
+  permissions your organisation already grants it. Gauntlet contains what it can
+  — no shell, argv arrays only, an allowlisted environment, its own process
+  group, a killed group on timeout — and it detects worktree mutations and
+  returns `inconclusive`. But "Gauntlet did not edit" is not the same claim as
+  "the agent could not edit", and only the first one is ours to make. The
+  `codex` preset asks that CLI for its own `read-only` sandbox; the `claude`
+  preset denies the edit tools. Neither is a substitute for a real sandbox.
 - **Gauntlet does not guarantee your code is safe.** It is a review harness with
   evidence checks and policy controls. It finds what the configured reviewer
   finds.

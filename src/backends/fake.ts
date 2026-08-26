@@ -121,6 +121,8 @@ function ok(name: string, stdout: string, model?: string): RawOutput {
 
 export class FakeReviewer implements RepairableReviewer {
   readonly name = 'fake';
+  /** A model invents its rule names; they are not identity material. */
+  readonly ruleIdsAreStable = false;
   private readonly options: FakeReviewerOptions;
   private queue: FakeFixture[];
   /** Requests seen, so tests can assert on what the reviewer was actually handed. */

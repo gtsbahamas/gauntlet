@@ -58,7 +58,7 @@ describe('prompt injection', () => {
       writeReport: false,
     });
     expect(result.report.findings[0]?.type).toBe('adversarial');
-    expect(result.report.findings[0]?.ruleId).toBe('adversarial/prompt-injection');
+    expect(result.report.findings[0]?.ruleId).toBe('llm/adversarial-general');
     expect(result.report.gateDecision).toBe('block');
   });
 

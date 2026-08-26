@@ -156,9 +156,19 @@ export const ConfigSchema = z
     cli: z
       .object({
         provider: z.string().min(1).optional(),
-        command: z.array(z.string()).optional(),
+        /** Explicit argv. There is no shell, so this is a list, never a string. */
+        command: z.array(z.string().min(1)).min(1).optional(),
+        promptVia: z.enum(['stdin', 'arg']).optional(),
+        model: z.string().min(1).optional(),
+        /** Extra environment variable NAMES (never values) to pass through. */
+        envAllowlist: z.array(z.string().min(1)).optional(),
+        maxOutputBytes: z.number().int().positive().optional(),
+        killGraceMs: z.number().int().positive().optional(),
+        /** Paths an agent is expected to touch (its own scratch dir, etc). */
+        mutationIgnore: z.array(z.string().min(1)).optional(),
         allowFileMutations: z.boolean().optional(),
       })
+      .strict()
       .optional(),
     assay: z.object({ baseUrl: z.string().optional(), sendSource: z.boolean().optional() }).optional(),
   })
