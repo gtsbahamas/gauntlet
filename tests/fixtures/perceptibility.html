@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>perceptibility fixture</title>
+<style>
+  body { margin: 0; font: 14px system-ui; }
+  p { margin: 6px 0; }
+  #clipbox { height: 40px; overflow: hidden; border: 1px solid #ccc; width: 300px; }
+  /* Scoped overlay, NOT a full-screen backdrop: a blanket one occludes the
+     control case too and the suite silently loses its only positive. */
+  .cover { position: absolute; background: #123; z-index: 50; }
+</style>
+
+<!-- 1. the control: honestly, plainly visible. If this fails, the oracle is
+        useless no matter how many true negatives it produces. -->
+<p id="effect-ok">visible effect</p>
+
+<!-- 2. display:none — an all-zero rect, which the naive check reads as y=0 -->
+<p id="effect-none" style="display:none">hidden effect</p>
+
+<!-- 3. zero-size: laid out, occupies nothing -->
+<p id="effect-zero" style="width:0;height:0;overflow:hidden">zero effect</p>
+
+<!-- 4. transparent child of an opaque parent: its own opacity says 1 -->
+<div style="opacity:0"><p id="effect-transparent">transparent effect</p></div>
+
+<!-- 5. occluded by an overlay sitting exactly on top of it -->
+<div style="position:relative;height:24px;width:300px">
+  <p id="effect-occluded" style="position:absolute;inset:0;margin:0">occluded effect</p>
+  <div class="cover" style="inset:0"></div>
+</div>
+
+<!-- 6. clipped: inside a 40px box, 400px down its scroll -->
+<div id="clipbox"><div style="height:400px"></div><p id="effect-clipped">clipped effect</p></div>
+
+<!-- 7. off to the left, outside the viewport horizontally -->
+<p id="effect-offleft" style="position:absolute;left:-3000px;top:0">off-left effect</p>
+
+<!-- 8. a sliver: 4px of a 40px block peeking over the bottom edge -->
+<div id="spacer"></div>
+<p id="effect-sliver" style="height:40px;margin:0;background:#eee">sliver effect</p>
+
+<!-- 9. the specimen: far below the fold, nothing scrolls to it -->
+<div style="height:2400px"></div>
+<p id="effect-belowfold">calculator, ~1900px down</p>
+
+<script>
+  // Position the sliver from real viewport height rather than guessing, so the
+  // case is exactly "4px showing" on whatever window this runs in.
+  var s = document.getElementById('spacer');
+  var above = document.getElementById('effect-sliver').getBoundingClientRect().top;
+  s.style.height = (window.innerHeight - 4 - above) + 'px';
+</script>

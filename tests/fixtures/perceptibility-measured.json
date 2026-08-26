@@ -1,0 +1,263 @@
+{
+  "honestly visible": {
+    "selector": "#effect-ok",
+    "naiveInView": true,
+    "measurement": {
+      "clippedByAncestor": false,
+      "visiblePx": 13600,
+      "found": true,
+      "display": "block",
+      "scrollY": 0,
+      "visibleRatio": 1,
+      "occludedBy": null,
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 800,
+        "height": 17
+      },
+      "effectiveOpacity": 1,
+      "visibility": "visible",
+      "rect": {
+        "top": 6,
+        "width": 800,
+        "left": 0,
+        "height": 17
+      }
+    }
+  },
+  "display:none": {
+    "selector": "#effect-none",
+    "naiveInView": true,
+    "measurement": {
+      "clippedByAncestor": false,
+      "visiblePx": 0,
+      "found": true,
+      "display": "none",
+      "scrollY": 0,
+      "visibleRatio": 0,
+      "occludedBy": null,
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 0,
+        "height": 0
+      },
+      "effectiveOpacity": 1,
+      "visibility": "visible",
+      "rect": {
+        "top": 0,
+        "width": 0,
+        "left": 0,
+        "height": 0
+      }
+    }
+  },
+  "zero-size": {
+    "selector": "#effect-zero",
+    "naiveInView": true,
+    "measurement": {
+      "clippedByAncestor": false,
+      "visiblePx": 0,
+      "found": true,
+      "display": "block",
+      "scrollY": 0,
+      "visibleRatio": 0,
+      "occludedBy": null,
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 0,
+        "height": 0
+      },
+      "effectiveOpacity": 1,
+      "visibility": "visible",
+      "rect": {
+        "top": 29,
+        "width": 0,
+        "left": 0,
+        "height": 0
+      }
+    }
+  },
+  "opacity:0 on an ancestor": {
+    "selector": "#effect-transparent",
+    "naiveInView": true,
+    "measurement": {
+      "clippedByAncestor": false,
+      "visiblePx": 13600,
+      "found": true,
+      "display": "block",
+      "scrollY": 0,
+      "visibleRatio": 1,
+      "occludedBy": null,
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 800,
+        "height": 17
+      },
+      "effectiveOpacity": 0,
+      "visibility": "visible",
+      "rect": {
+        "top": 35,
+        "width": 800,
+        "left": 0,
+        "height": 17
+      }
+    }
+  },
+  "behind an overlay": {
+    "selector": "#effect-occluded",
+    "naiveInView": true,
+    "measurement": {
+      "clippedByAncestor": false,
+      "visiblePx": 7200,
+      "found": true,
+      "display": "block",
+      "scrollY": 0,
+      "visibleRatio": 1,
+      "occludedBy": "div.cover",
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 300,
+        "height": 24
+      },
+      "effectiveOpacity": 1,
+      "visibility": "visible",
+      "rect": {
+        "top": 58,
+        "width": 300,
+        "left": 0,
+        "height": 24
+      }
+    }
+  },
+  "clipped by ancestor overflow": {
+    "selector": "#effect-clipped",
+    "naiveInView": true,
+    "measurement": {
+      "clippedByAncestor": true,
+      "visiblePx": 0,
+      "found": true,
+      "display": "block",
+      "scrollY": 0,
+      "visibleRatio": 0,
+      "occludedBy": null,
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 300,
+        "height": 0
+      },
+      "effectiveOpacity": 1,
+      "visibility": "visible",
+      "rect": {
+        "top": 489,
+        "width": 300,
+        "left": 1,
+        "height": 17
+      }
+    }
+  },
+  "off-screen to the left": {
+    "selector": "#effect-offleft",
+    "naiveInView": true,
+    "measurement": {
+      "clippedByAncestor": false,
+      "visiblePx": 0,
+      "found": true,
+      "display": "block",
+      "scrollY": 0,
+      "visibleRatio": 0,
+      "occludedBy": null,
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 0,
+        "height": 17
+      },
+      "effectiveOpacity": 1,
+      "visibility": "visible",
+      "rect": {
+        "top": 6,
+        "width": 86.921875,
+        "left": -3000,
+        "height": 17
+      }
+    }
+  },
+  "a 4px sliver at the bottom edge": {
+    "selector": "#effect-sliver",
+    "naiveInView": true,
+    "measurement": {
+      "clippedByAncestor": false,
+      "visiblePx": 3200,
+      "found": true,
+      "display": "block",
+      "scrollY": 0,
+      "visibleRatio": 0.1,
+      "occludedBy": null,
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 800,
+        "height": 4
+      },
+      "effectiveOpacity": 1,
+      "visibility": "visible",
+      "rect": {
+        "top": 596,
+        "width": 800,
+        "left": 0,
+        "height": 40
+      }
+    }
+  },
+  "below the fold (the specimen)": {
+    "selector": "#effect-belowfold",
+    "naiveInView": false,
+    "measurement": {
+      "clippedByAncestor": false,
+      "visiblePx": 0,
+      "found": true,
+      "display": "block",
+      "scrollY": 0,
+      "visibleRatio": 0,
+      "occludedBy": null,
+      "viewport": {
+        "width": 800,
+        "height": 600
+      },
+      "visible": {
+        "width": 800,
+        "height": 0
+      },
+      "effectiveOpacity": 1,
+      "visibility": "visible",
+      "rect": {
+        "top": 3042,
+        "width": 800,
+        "left": 0,
+        "height": 17
+      }
+    }
+  }
+}
