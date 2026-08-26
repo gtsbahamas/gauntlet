@@ -1,0 +1,298 @@
+{
+  "route": "/install",
+  "affordanceCount": 30,
+  "affordances": [
+    {
+      "selector": "[data-sweep=\"0\"]",
+      "role": "button",
+      "name": "Open menu",
+      "effectClass": "reveal",
+      "triggerTop": 5.5,
+      "measurement": {
+        "clippedByAncestor": false,
+        "visiblePx": 1936,
+        "found": true,
+        "display": "grid",
+        "scrollY": 0,
+        "visibleRatio": 1,
+        "occludedBy": "a.flex.items-center.gap-2.min-h-11.hover:opacity-80.transition-opacity",
+        "viewport": {
+          "width": 728,
+          "height": 874
+        },
+        "visible": {
+          "width": 44,
+          "height": 44
+        },
+        "effectiveOpacity": 1,
+        "visibility": "visible",
+        "rect": {
+          "top": 5.5,
+          "height": 44,
+          "left": 16,
+          "width": 44
+        }
+      }
+    },
+    {
+      "selector": "[data-sweep=\"15\"]",
+      "role": "switch",
+      "name": "Switch to daylight",
+      "effectClass": "reveal",
+      "triggerTop": 0,
+      "measurement": {
+        "clippedByAncestor": false,
+        "visiblePx": 0,
+        "scrollY": 0,
+        "found": true,
+        "display": "flex",
+        "visibleRatio": 0,
+        "occludedBy": null,
+        "viewport": {
+          "width": 728,
+          "height": 874
+        },
+        "visibility": "visible",
+        "effectiveOpacity": 1,
+        "visible": {
+          "width": 0,
+          "height": 0
+        },
+        "rect": {
+          "top": 0,
+          "height": 0,
+          "left": 0,
+          "width": 0
+        }
+      }
+    },
+    {
+      "selector": "[data-sweep=\"16\"]",
+      "role": "button",
+      "name": "Copy install command",
+      "effectClass": "reveal",
+      "triggerTop": 333,
+      "measurement": {
+        "clippedByAncestor": false,
+        "visiblePx": 2125,
+        "found": true,
+        "scrollY": 0,
+        "display": "flex",
+        "visibleRatio": 1,
+        "occludedBy": null,
+        "viewport": {
+          "width": 728,
+          "height": 874
+        },
+        "visible": {
+          "width": 66.40625,
+          "height": 32
+        },
+        "effectiveOpacity": 1,
+        "visibility": "visible",
+        "rect": {
+          "top": 333,
+          "width": 66.40625,
+          "left": 619.59375,
+          "height": 32
+        }
+      }
+    },
+    {
+      "selector": "[data-sweep=\"17\"]",
+      "role": "summary",
+      "name": "On Cursor or Codex instead? \u2192",
+      "effectClass": "reveal",
+      "triggerTop": 510,
+      "measurement": {
+        "clippedByAncestor": false,
+        "visiblePx": 7510.25,
+        "scrollY": 0,
+        "display": "inline-flex",
+        "found": true,
+        "visibleRatio": 1,
+        "occludedBy": null,
+        "viewport": {
+          "width": 728,
+          "height": 874
+        },
+        "visibility": "visible",
+        "visible": {
+          "width": 170.6875,
+          "height": 44
+        },
+        "effectiveOpacity": 1,
+        "rect": {
+          "top": 510,
+          "height": 44,
+          "left": 32,
+          "width": 170.6875
+        }
+      }
+    }
+  ],
+  "unmeasured": [
+    {
+      "selector": "[data-sweep=\"1\"]",
+      "role": "a",
+      "name": "Seatrial home",
+      "reason": "navigates away to / \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"2\"]",
+      "role": "a",
+      "name": "Seatrial home",
+      "reason": "navigates away to / \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"3\"]",
+      "role": "a",
+      "name": "Scan",
+      "reason": "navigates away to /scan \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"4\"]",
+      "role": "a",
+      "name": "Monitor",
+      "reason": "navigates away to /monitors \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"5\"]",
+      "role": "a",
+      "name": "Verify \u00b7 Assay",
+      "reason": "navigates away to /assay \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"6\"]",
+      "role": "a",
+      "name": "Certify \u00b7 Readygate",
+      "reason": "navigates away to /readygate \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"7\"]",
+      "role": "a",
+      "name": "How it works",
+      "reason": "navigates away to /landing \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"8\"]",
+      "role": "a",
+      "name": "Pricing",
+      "reason": "navigates away to /pricing \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"9\"]",
+      "role": "a",
+      "name": "Add to your AI",
+      "reason": "navigates away to /install \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"10\"]",
+      "role": "a",
+      "name": "Join cohort",
+      "reason": "navigates away to /join \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"11\"]",
+      "role": "a",
+      "name": "Watch live",
+      "reason": "navigates away to /watch \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"12\"]",
+      "role": "a",
+      "name": "Skool\u2197",
+      "reason": "navigates away to https://www.skool.com/earlyaidopters/about?ref=2860b8a01c264a76bd4e449eb96f53f3 \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"13\"]",
+      "role": "a",
+      "name": "Log in",
+      "reason": "navigates away to /auth/login \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"14\"]",
+      "role": "a",
+      "name": "Scan my app \u2192",
+      "reason": "navigates away to /scan \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"18\"]",
+      "role": "a",
+      "name": "MCP quickstart",
+      "reason": "navigates away to /docs/mcp \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"19\"]",
+      "role": "a",
+      "name": "MCP workflow",
+      "reason": "navigates away to /docs/mcp/workflow \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"20\"]",
+      "role": "a",
+      "name": "Gauntlet",
+      "reason": "navigates away to https://github.com/gtsbahamas/gauntlet \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"21\"]",
+      "role": "a",
+      "name": "Free account",
+      "reason": "navigates away to /auth/signup \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"22\"]",
+      "role": "a",
+      "name": "Join Early AI-dopters \u2192",
+      "reason": "navigates away to https://www.skool.com/earlyaidopters/about?ref=2860b8a01c264a76bd4e449eb96f53f3 \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"23\"]",
+      "role": "a",
+      "name": "Already a member? Sign in",
+      "reason": "navigates away to /auth/login \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"24\"]",
+      "role": "a",
+      "name": "Try a public scan first",
+      "reason": "navigates away to /scan \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"25\"]",
+      "role": "a",
+      "name": "Full MCP docs",
+      "reason": "navigates away to /docs/mcp \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"26\"]",
+      "role": "a",
+      "name": "Privacy",
+      "reason": "navigates away to /legal/privacy \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"27\"]",
+      "role": "a",
+      "name": "Terms",
+      "reason": "navigates away to /legal/terms \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"28\"]",
+      "role": "a",
+      "name": "Platform agreement",
+      "reason": "navigates away to /legal/platform-agreement \u2014 driving it ends this surface's sweep"
+    },
+    {
+      "selector": "[data-sweep=\"29\"]",
+      "role": "a",
+      "name": "SKOOL \u00b7 EARLY AI-DOPTERS",
+      "reason": "navigates away to https://www.skool.com/earlyaidopters/about?ref=2860b8a01c264a76bd4e449eb96f53f3 \u2014 driving it ends this surface's sweep"
+    }
+  ],
+  "journey": {
+    "name": "reach the install command",
+    "verdict": "blocked",
+    "detail": "read-only marketing page; the CTA leaves for an external package registry"
+  },
+  "_comment": "A real prove-every-action sweep of seatrial.io/install, 2026-08-26. Every measurement is a genuine getBoundingClientRect/getComputedStyle/elementFromPoint result. Note affordanceCount 30 against 4 measured: the 26 in `unmeasured` are why `gauntlet review --backend prove` reports inconclusive (exit 2) rather than clean."
+}
