@@ -185,10 +185,16 @@ export const ConfigSchema = z
         /** Assay's learned rules. Off by default: their evidence is templated. */
         includeLearnedRules: z.boolean().optional(),
         envAllowlist: z.array(z.string().min(1)).optional(),
-        /** Hosted transport. Requires sendSource, because it is source egress. */
-        baseUrl: z.string().optional(),
+        /**
+         * Hosted transport: the 3-phase claims/verification/remediation
+         * pipeline at `<baseUrl>/api/v1/forward`. Requires sendSource, because
+         * it is source egress, and a stage budget that can actually hold it.
+         */
+        baseUrl: z.string().min(1).optional(),
         /** Explicit acknowledgement that source leaves this machine. */
         sendSource: z.boolean().optional(),
+        /** NAME of the env var holding the hosted key. Never the key itself. */
+        apiKeyEnv: z.string().min(1).optional(),
       })
       .strict()
       .optional(),

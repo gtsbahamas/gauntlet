@@ -223,7 +223,7 @@ describe('gauntlet doctor', () => {
     expect(result.output).toMatch(/does not mention gauntlet/);
   });
 
-  it('reports source egress when a hosted Assay URL is configured', () => {
+  it('reports source egress, its real cost, and which stages refuse it', () => {
     const repo = newRepo();
     writeFiles(repo, {
       'gauntlet.json': JSON.stringify({
@@ -234,7 +234,60 @@ describe('gauntlet doctor', () => {
     });
 
     const result = doctor({ repoRoot: repo, env: {}, which: present });
-    expect(result.output).toMatch(/source is sent off this machine/);
+    expect(result.output).toMatch(/source is sent to https:\/\/tryassay\.ai/);
+    // The latency is part of the disclosure: a reader must be able to learn what
+    // it costs without running it.
+    expect(result.output).toMatch(/~85s per file/);
+    expect(result.output).toMatch(/refuses to run at stop-hook, pre-commit/);
+  });
+
+  it('does not demand a local assay binary when the transport is hosted', () => {
+    const repo = newRepo();
+    writeFiles(repo, {
+      'gauntlet.json': JSON.stringify({
+        version: 1,
+        backend: 'assay',
+        assay: { baseUrl: 'https://tryassay.ai', sendSource: true },
+      }),
+    });
+
+    const absent = (): string | null => null;
+    const result = doctor({ repoRoot: repo, env: { ASSAY_API_KEY: 'lk_live_secret_value' }, which: absent });
+    expect(result.output).toMatch(/no local binary needed/);
+    expect(result.output).not.toMatch(/not on PATH/);
+  });
+
+  it('reports the hosted credential by name and never by value', () => {
+    const repo = newRepo();
+    writeFiles(repo, {
+      'gauntlet.json': JSON.stringify({
+        version: 1,
+        backend: 'assay',
+        assay: { baseUrl: 'https://tryassay.ai', sendSource: true, apiKeyEnv: 'MY_ASSAY_KEY' },
+      }),
+    });
+
+    const withKey = doctor({ repoRoot: repo, env: { MY_ASSAY_KEY: 'lk_live_secret_value' }, which: present });
+    expect(withKey.output).toMatch(/MY_ASSAY_KEY is visible/);
+    expect(withKey.output).not.toContain('lk_live_secret_value');
+
+    const withoutKey = doctor({ repoRoot: repo, env: {}, which: present });
+    expect(withoutKey.output).toMatch(/MY_ASSAY_KEY is not set here/);
+    expect(withoutKey.healthy).toBe(false);
+  });
+
+  it('says out loud when a hosted URL is set without source-egress consent', () => {
+    const repo = newRepo();
+    writeFiles(repo, {
+      'gauntlet.json': JSON.stringify({
+        version: 1,
+        backend: 'assay',
+        assay: { baseUrl: 'https://tryassay.ai' },
+      }),
+    });
+
+    const result = doctor({ repoRoot: repo, env: { ASSAY_API_KEY: 'k' }, which: present });
+    expect(result.output).toMatch(/assay\.sendSource is not true, so every review will refuse to start/);
   });
 
   it('says the local Assay path makes no network calls', () => {

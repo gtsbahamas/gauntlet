@@ -233,13 +233,15 @@ things a 3am scheduled sweep most needs to shout about.
 
 ## Decisions taken during slice 4
 
-**The Assay backend calls the local binary over MCP stdio, not a hosted API.**
+**The Assay backend calls the local binary over MCP stdio by default.**
 Verified before writing a line of it: `assay assess` defaults to publishing at
 `https://tryassay.ai`, and the hosted 3-phase pipeline took **84,697 ms for a
 three-line function** — it cannot meet the stop-hook's 60-second budget, let
 alone a pre-commit's. The local `stream_verify` path runs 52 formal checks at
-0.2 ms per unit and sends nothing anywhere. A hosted transport stays unbuilt and
-says so rather than pretending.
+0.2 ms per unit and sends nothing anywhere.
+
+*Superseded in part by slice 5 (below): the hosted transport is now built, but
+opt-in, and refused at exactly the stages the measurement said it cannot serve.*
 
 **`assay.baseUrl` refuses to run without `assay.sendSource: true`.** Setting a
 URL is not the same act as consenting to send your source somewhere. Making the
@@ -295,3 +297,48 @@ subscription is a job that gets skipped, and a skipped gate is not a gate. Two
 steps exist solely to prove the gate can still say no — one asserts exit 1 on a
 blocking finding, one asserts exit 2 and `inconclusive` on malformed output. If
 either ever passes silently, every green run above it means nothing.
+
+## Decisions taken during slice 5 (the hosted Assay transport)
+
+**One hosted entry point, and it is straight HTTPS.** Two candidates existed and
+looked like different products: the `franklabs-gateway` MCP tool
+`franklabs_assay_verify`, and `lucid-mcp`, which had timed out on 4 of 4 attempts
+while its own `lucid_health` reported "ok". Reading both clients settled it —
+they POST the same `/api/v1/forward` API to two hosts, and the only difference
+that mattered was a hard-coded `AbortSignal.timeout(60_000)` inside `lucid-mcp`
+firing against a pipeline that takes ~85s. Probed directly, 2026-08-26: both
+hosts answered `/api/v1/health` 200 (757 ms, 517 ms) and both answered a real
+`/api/v1/forward` 200 — 84,499 ms against `api.tryassay.ai`, 81,475 ms against
+`api.trylucid.dev`. So neither MCP server is a dependency and no subprocess is
+spawned; Gauntlet calls the HTTP API itself with `fetch`, which also means the
+API key never touches argv or a child environment.
+
+**The hosted transport is refused where it could only ever time out.** ~85s is
+the floor — that is a *three-line* function — against stage budgets of 60s
+(stop-hook) and 120s (pre-commit). Allowing it there is uniform but dishonest:
+every stop-hook turn would burn a minute to reach a foregone `inconclusive`, and
+pre-commit's `inconclusiveBehavior: 'block'` would block every commit for the
+same reason. It therefore raises a `ConfigError` (exit 3) when the stage budget
+is under 180,000 ms. The check is keyed on the budget, not on a hard-coded stage
+list, so raising `stages.<stage>.timeoutMs` deliberately is honoured.
+
+**`PARTIAL` is emitted, not dropped, and carries its uncertainty in
+`confidence`.** `FAIL` -> `status: 'verified'` (the check ran and came back
+against the code) with `confidence: 'high'` for formal and `'medium'` for LLM.
+`PARTIAL` -> `status: 'unverified'`, `confidence: 'low'`, so the stage's existing
+`minConfidence` floor decides whether it surfaces — no new knob. `PASS` is not a
+defect and is not reported, only counted in a warning. An unrecognised verdict is
+dropped rather than guessed at.
+
+**Hosted findings emit no rule id.** Measured across two calls on byte-identical
+source: 14 claims vs 12, one description of fourteen identical, verdict split
+5/5/4 vs 2/4/6. Claim ids are a per-request sequence. Folding any of it into
+identity would break the dismissal memory the whole product rests on, so the
+hosted reviewer reports `ruleIdsAreStable: false` and identity falls back to
+type + code anchor.
+
+**Anchoring tries every code fragment in the prose, not the first.** The hosted
+evidence is prose with backticked fragments embedded in it, and nested backticks
+split into several runs; taking only the first meant a short leading fragment
+could discard a finding whose later fragment sat verbatim in the file. Candidates
+are now tried longest-first, with the "…: <tail>" form as the last resort.

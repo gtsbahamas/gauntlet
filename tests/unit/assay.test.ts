@@ -10,11 +10,19 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   AssayReviewer,
   assayReviewerFromConfig,
+  DEFAULT_ASSAY_API_KEY_ENV,
+  HOSTED_MIN_TIMEOUT_MS,
+  HOSTED_VERIFY_PATH,
   languageFor,
+  extractFragments,
   locateEvidence,
+  mapHostedType,
+  mapHostedVerification,
   mapSeverity,
   mcpSession,
   parseMcpResponse,
+  redactSecret,
+  type HostedForwardResponse,
 } from '../../src/backends/assay.js';
 import { STAGE_DEFAULTS } from '../../src/core/policy.js';
 import { buildReviewRequest } from '../../src/core/context.js';
@@ -129,6 +137,52 @@ describe('evidence anchoring', () => {
   it('never returns a snippet the file does not contain', () => {
     const located = locateEvidence(lines, LIVE_RESPONSE.findings[0]!.evidence, 3);
     expect(SOURCE).toContain(located!.snippet);
+  });
+
+  /**
+   * Every string below is verbatim from a live hosted response. Taking only the
+   * FIRST backticked fragment dropped all three: measured across five live
+   * responses (41 non-PASS claims), first-fragment-only anchored 35 and
+   * all-fragments anchored 38 — and every one of the three recovered was a FAIL.
+   */
+  describe('fragments beyond the first one', () => {
+    it('recovers when the leading fragment is below the specificity floor', () => {
+      // First fragment is `${id}` — five characters, under MIN_FRAGMENT.
+      const evidence =
+        'Direct string interpolation `${id}` means special characters are not escaped. ' +
+        'Example: id="1\' OR \'1\'=\'1" would inject into `SELECT * FROM users WHERE id = ${id}`.';
+      expect(locateEvidence(lines, evidence)?.startLine).toBe(4);
+    });
+
+    it('recovers when the leading fragment is an exploit payload, not source', () => {
+      // The first fragment is the attacker's input; it appears nowhere in the
+      // file, and the SECOND fragment is the actual query.
+      const evidence =
+        "Example exploit: id=`1' OR '1'='1' --` creates query: " +
+        "`SELECT * FROM users WHERE id = 1' OR '1'='1' --` which bypasses the filter.";
+      expect(locateEvidence(lines, evidence)?.startLine).toBe(4);
+    });
+
+    it('prefers the most specific fragment when several would match', () => {
+      // `id: string` really is on line 3, but the claim is about the query on
+      // line 4, and the longer fragment is the one that says so.
+      const evidence =
+        'Type annotation `id: string` provides compile-time protection, but no runtime validation. ' +
+        'Query `SELECT * FROM users WHERE id = ${id}` still interpolates it.';
+      expect(locateEvidence(lines, evidence)?.startLine).toBe(4);
+    });
+
+    it('enumerates nested backticks, longest first, with the colon tail last', () => {
+      const fragments = extractFragments('Code line: `db.query(`SELECT * FROM users`)` - bad');
+      // Longest first. Note the nested backticks: the SQL sits at an EVEN split
+      // index, so a parity-based parser would never see it.
+      expect(fragments[0]).toBe('SELECT * FROM users');
+      expect(fragments).toContain('db.query(');
+      // The lead-in prose before the first backtick is never a candidate.
+      expect(fragments).not.toContain('Code line:');
+      expect(extractFragments('no backticks at all: some tail')).toEqual(['some tail']);
+      expect(extractFragments('nothing here')).toEqual([]);
+    });
   });
 });
 
@@ -303,13 +357,399 @@ describe('configuration', () => {
     );
   });
 
-  it('says the hosted transport is unbuilt rather than silently going local', () => {
-    expect(() => assayReviewerFromConfig({ baseUrl: 'https://tryassay.ai', sendSource: true })).toThrow(
-      /not implemented in this build/,
+  it('refuses a hosted URL that is not a URL, or not a network one', () => {
+    expect(() => assayReviewerFromConfig({ baseUrl: 'not a url', sendSource: true })).toThrow(
+      /not a valid URL/,
     );
+    expect(() => assayReviewerFromConfig({ baseUrl: 'file:///etc/passwd', sendSource: true })).toThrow(
+      /must be http or https/,
+    );
+  });
+
+  it('refuses the hosted transport at a stage that could only ever time out', () => {
+    // Measured: ~85s for a three-line function. stop-hook allows 60s.
+    const attempt = (): unknown =>
+      assayReviewerFromConfig(
+        { baseUrl: 'https://tryassay.ai', sendSource: true },
+        { stage: 'stop-hook', timeoutMs: STAGE_DEFAULTS['stop-hook'].timeoutMs, env: { ASSAY_API_KEY: 'k' } },
+      );
+    expect(attempt).toThrow(ConfigError);
+    expect(attempt).toThrow(/could only ever time out/);
+
+    expect(() =>
+      assayReviewerFromConfig(
+        { baseUrl: 'https://tryassay.ai', sendSource: true },
+        { stage: 'pre-commit', timeoutMs: STAGE_DEFAULTS['pre-commit'].timeoutMs, env: { ASSAY_API_KEY: 'k' } },
+      ),
+    ).toThrow(/could only ever time out/);
+  });
+
+  it('allows the hosted transport where the budget can actually hold it', () => {
+    for (const stage of ['branch', 'project'] as const) {
+      const reviewer = assayReviewerFromConfig(
+        { baseUrl: 'https://tryassay.ai', sendSource: true },
+        { stage, timeoutMs: STAGE_DEFAULTS[stage].timeoutMs, env: { ASSAY_API_KEY: 'k' } },
+      );
+      expect(reviewer.name).toBe('assay');
+      expect(STAGE_DEFAULTS[stage].timeoutMs).toBeGreaterThanOrEqual(HOSTED_MIN_TIMEOUT_MS);
+    }
+  });
+
+  it('honours an explicit timeout override rather than a hard-coded stage list', () => {
+    expect(() =>
+      assayReviewerFromConfig(
+        { baseUrl: 'https://tryassay.ai', sendSource: true },
+        { stage: 'pre-commit', timeoutMs: 300_000, env: { ASSAY_API_KEY: 'k' } },
+      ),
+    ).not.toThrow();
+  });
+
+  it('names the missing credential variable and never asks for its value', () => {
+    let thrown: unknown;
+    try {
+      assayReviewerFromConfig(
+        { baseUrl: 'https://tryassay.ai', sendSource: true },
+        { stage: 'project', timeoutMs: 3_600_000, env: {} },
+      );
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(ConfigError);
+    expect((thrown as Error).message).toContain(DEFAULT_ASSAY_API_KEY_ENV);
+
+    expect(() =>
+      assayReviewerFromConfig(
+        { baseUrl: 'https://tryassay.ai', sendSource: true, apiKeyEnv: 'OTHER_KEY' },
+        { stage: 'project', timeoutMs: 3_600_000, env: { OTHER_KEY: 'k' } },
+      ),
+    ).not.toThrow();
+  });
+
+  it('checks source-egress consent before anything else, including the URL itself', () => {
+    // A malformed URL must not be able to preempt the consent refusal — the
+    // consent question is not conditional on the URL being well-formed.
+    expect(() => assayReviewerFromConfig({ baseUrl: 'not a url' })).toThrow(
+      /sends your source code off this machine/,
+    );
+  });
+
+  it('declares hosted rule ids unstable, because two runs measurably disagree', () => {
+    const hosted = assayReviewerFromConfig(
+      { baseUrl: 'https://tryassay.ai', sendSource: true },
+      { stage: 'project', timeoutMs: 3_600_000, env: { ASSAY_API_KEY: 'k' } },
+    );
+    expect(hosted.ruleIdsAreStable).toBe(false);
+    expect(assayReviewerFromConfig({}).ruleIdsAreStable).toBe(true);
   });
 
   it('builds a local reviewer with no configuration at all', () => {
     expect(assayReviewerFromConfig({}).name).toBe('assay');
+  });
+});
+
+/**
+ * A REAL hosted 3-phase response, trimmed to three claims and copied verbatim
+ * from `POST https://api.tryassay.ai/api/v1/forward` on 2026-08-26 (200 in
+ * 84,499 ms). Nothing here is invented: the evidence really is prose with a
+ * backticked fragment embedded in it, there really is no file path and no line
+ * number anywhere in the payload, and the learned rule really does carry a
+ * templated `{line}` with an empty `matches` array.
+ */
+const HOSTED_LIVE = {
+  "request_id": "req_mta8uka2_y3ar28",
+  "claims": {
+    "count": 3,
+    "items": [
+      {
+        "id": "CLAIM-001",
+        "category": "security",
+        "severity": "critical",
+        "description": "SQL query safely handles user input without SQL injection vulnerabilities",
+        "assertion": "When id parameter contains SQL injection payload (e.g., \"1 OR 1=1\", \"1; DROP TABLE users;\"), the function does not execute malicious SQL or expose unintended data",
+        "testable": true
+      },
+      {
+        "id": "CLAIM-004",
+        "category": "type-safety",
+        "severity": "medium",
+        "description": "Function accepts string type for id parameter",
+        "assertion": "When called with any valid string value, the function executes without type errors",
+        "testable": true
+      },
+      {
+        "id": "CLAIM-005",
+        "category": "edge-case",
+        "severity": "high",
+        "description": "Function handles empty string id parameter",
+        "assertion": "When called with empty string (\"\"), the function executes without crashing and returns appropriate result (empty set or error)",
+        "testable": true
+      }
+    ]
+  },
+  "verification": {
+    "passed": 1,
+    "failed": 1,
+    "partial": 1,
+    "total": 3,
+    "items": [
+      {
+        "claimId": "CLAIM-001",
+        "verdict": "FAIL",
+        "reasoning": "[FORMALLY VERIFIED] SQL string concatenation detected \u2014 potential SQL injection risk. LLM agrees: The function uses string interpolation to directly embed the id parameter into the SQL query without any sanitization or parameterization. The code `SELECT * FROM users WHERE id = ${id}` allows arbitrary SQL code injection.",
+        "evidence": "Code line: `db.query(`SELECT * FROM users WHERE id = ${id}`)` - If id = \"1 OR 1=1\", the query becomes \"SELECT * FROM users WHERE id = 1 OR 1=1\" which returns all users. If id = \"1; DROP TABLE users;\", it could execute the DROP statement.",
+        "verification_method": "formal"
+      },
+      {
+        "claimId": "CLAIM-004",
+        "verdict": "PASS",
+        "reasoning": "The function signature explicitly types the id parameter as string: `function getUser(id: string)`. TypeScript will enforce this at compile time, preventing non-string types from being passed (in TypeScript code).",
+        "evidence": "Function signature: `export function getUser(id: string)` - TypeScript type system ensures only strings are accepted.",
+        "verification_method": "llm"
+      },
+      {
+        "claimId": "CLAIM-005",
+        "verdict": "PARTIAL",
+        "reasoning": "The function accepts empty string from a type perspective and will construct SQL: `SELECT * FROM users WHERE id = `. This creates syntactically invalid SQL that will likely cause a database error rather than crashing the application, but the function provides no explicit handling.",
+        "evidence": "Empty string id results in: `SELECT * FROM users WHERE id = ` which is invalid SQL syntax. No validation prevents this: the function blindly interpolates any string.",
+        "verification_method": "llm"
+      }
+    ],
+    "formal": {
+      "formally_verified": 3,
+      "llm_verified": 11,
+      "disagreements": 0,
+      "formal_overrides": 0
+    },
+    "learnedRuleFindings": [
+      {
+        "ruleId": "lp_pr_1773520418884",
+        "description": "Ensure OpenAPI ApiParam decorators are applied to all controller parameter definitions to accurately document request path/query parameters.",
+        "severity": "medium",
+        "category": "type-safety",
+        "evidence": "The OpenAPI @ApiParam decorator is missing for parameters in the controller at {pattern detected}, which may lead to inaccurate API documentation and validation errors.",
+        "matches": [],
+        "confidence": 0.7
+      }
+    ],
+    "learnedRuleCount": 283
+  },
+  "remediation": {
+    "count": 2,
+    "items": [
+      {
+        "claimId": "CLAIM-001",
+        "title": "Replace string concatenation with parameterized query",
+        "description": "The SQL query uses direct string interpolation which allows SQL injection attacks. Replace string concatenation with parameterized queries using placeholders to safely handle user input.",
+        "action": "modify",
+        "severity": "critical",
+        "codeGuidance": "In the getUser function, change `db.query(\\`SELECT * FROM users WHERE id = ${id}\\`)` to use parameterized query syntax. The exact syntax depends on your db library, but typically: `db.query('SELECT * FROM users WHERE id = ?', [id])` or `db.query('SELECT * FROM users WHERE id = $1', [id])`. This prevents the id value from being interpreted as SQL code."
+      },
+      {
+        "claimId": "CLAIM-005",
+        "title": "Add validation to reject empty string id",
+        "description": "Empty string id parameters create invalid SQL and should be rejected early with a clear error message rather than allowing database errors.",
+        "action": "add",
+        "severity": "medium",
+        "codeGuidance": "Add validation at the start of getUser function, before the db.query call: `if (!id || id.trim() === '') { throw new Error('User id cannot be empty'); }`. This prevents empty strings from reaching the database layer."
+      }
+    ]
+  },
+  "usage": {
+    "input_tokens": 2396,
+    "output_tokens": 4904,
+    "duration_ms": 83929,
+    "pipeline_calls": 3
+  }
+} as HostedForwardResponse;
+
+describe('hosted transport — mapping', () => {
+  async function hostedReview(response: HostedForwardResponse = HOSTED_LIVE) {
+    const repo = makeRepo({ 'src/user.ts': SOURCE });
+    initGitRepo(repo);
+    const reviewer = new AssayReviewer({ hostedTransport: async () => response });
+    const out = await reviewer.review(requestFor(repo, { 'src/user.ts': SOURCE }), STAGE_DEFAULTS['project']);
+    return { out, findings: (JSON.parse(out.stdout) as { findings: Array<Record<string, any>> }).findings };
+  }
+
+  it('anchors the hosted pipeline\'s prose to the real SQL line, not to its own words', async () => {
+    const { findings } = await hostedReview();
+    const fail = findings.find((f) => f['verification'].status === 'verified')!;
+
+    expect(fail['evidence'].file).toBe('src/user.ts');
+    expect(fail['evidence'].startLine).toBe(4);
+    expect(fail['evidence'].endLine).toBe(4);
+    // The snippet must be source read back out of the bundle. The hosted
+    // evidence string contains no such line verbatim.
+    expect(SOURCE).toContain(fail['evidence'].snippet);
+    expect(fail['evidence'].snippet).toContain('db.query');
+  });
+
+  it('maps FAIL to a verified finding and carries the pipeline method', async () => {
+    const { findings } = await hostedReview();
+    const fail = findings.find((f) => f['title'].startsWith('SQL query safely handles'))!;
+
+    expect(fail['verification']).toEqual({
+      method: 'formal',
+      status: 'verified',
+      details: 'assay hosted: claim verdict FAIL via formal',
+    });
+    expect(fail['severity']).toBe('critical');
+    expect(fail['type']).toBe('security');
+    expect(fail['confidence']).toBe('high');
+    // Remediation prose becomes the suggestion.
+    expect(fail['suggestion']).toContain('parameterized query');
+  });
+
+  it('maps PARTIAL to an explicitly unverified, low-confidence finding', async () => {
+    const { findings } = await hostedReview();
+    const partial = findings.find((f) => f['title'].startsWith('Function handles empty string'))!;
+
+    expect(partial['verification'].status).toBe('unverified');
+    expect(partial['verification'].method).toBe('llm');
+    expect(partial['confidence']).toBe('low');
+    // Severity is the claim's own, untouched: confidence is where uncertainty
+    // lives, and the stage's minConfidence floor is what acts on it.
+    expect(partial['severity']).toBe('high');
+    expect(partial['type']).toBe('quality');
+  });
+
+  it('drops PASS rather than reporting a satisfied claim as a finding', async () => {
+    const { out, findings } = await hostedReview();
+    expect(findings).toHaveLength(2);
+    expect(findings.some((f) => f['title'].includes('accepts string type'))).toBe(false);
+    expect(out.warnings?.join(' ')).toMatch(/verified 1 claim\(s\) as PASS/);
+  });
+
+  it('still excludes learned rules, whose evidence is a template', async () => {
+    const { out, findings } = await hostedReview();
+    expect(findings).toHaveLength(2);
+    expect(out.warnings?.join(' ')).toMatch(/1 learned-rule finding/);
+  });
+
+  it('emits no ruleId, because hosted claim ids do not reproduce', async () => {
+    const { findings } = await hostedReview();
+    for (const f of findings) expect(f['ruleId']).toBeUndefined();
+  });
+
+  it('orders FAIL before PARTIAL so the verified defect survives collapse', async () => {
+    const { findings } = await hostedReview();
+    expect(findings[0]!['verification'].status).toBe('verified');
+  });
+
+  it('drops a claim it cannot anchor instead of citing the whole file', async () => {
+    const { out, findings } = await hostedReview({
+      claims: { items: [{ id: 'C1', category: 'correctness', severity: 'high', description: 'Ghost claim' }] },
+      verification: {
+        items: [
+          { claimId: 'C1', verdict: 'FAIL', reasoning: 'because', evidence: 'nothing that exists in this file', verification_method: 'llm' },
+        ],
+      },
+    });
+    expect(findings).toHaveLength(0);
+    expect(out.warnings?.join(' ')).toMatch(/could not be anchored to a line and was dropped/);
+  });
+
+  it('drops an unrecognised verdict rather than guessing at it', async () => {
+    const { out, findings } = await hostedReview({
+      claims: { items: [{ id: 'C1', category: 'security', severity: 'high', description: 'Odd claim' }] },
+      verification: {
+        items: [{ claimId: 'C1', verdict: 'MAYBE', reasoning: 'r', evidence: 'Code line: `db.query(`', verification_method: 'formal' }],
+      },
+    });
+    expect(findings).toHaveLength(0);
+    expect(out.warnings?.join(' ')).toMatch(/verdict this build does not recognise/);
+  });
+
+  it('refuses to claim verification when the method is one it does not know', () => {
+    expect(mapHostedVerification('FAIL', 'vibes')).toEqual({
+      method: 'none',
+      status: 'unverified',
+      confidence: 'low',
+    });
+    expect(mapHostedVerification('FAIL', 'llm')).toEqual({ method: 'llm', status: 'verified', confidence: 'medium' });
+    expect(mapHostedVerification('PASS', 'formal')).toBeNull();
+    expect(mapHostedVerification('WHAT', 'formal')).toBeNull();
+  });
+
+  it('keeps assay categories out of the core vocabulary', () => {
+    expect(mapHostedType('security')).toBe('security');
+    expect(mapHostedType('edge-case')).toBe('quality');
+    expect(mapHostedType(undefined)).toBe('quality');
+  });
+
+  it('warns up front when the stage budget cannot hold the files in scope', async () => {
+    const files = { 'src/a.ts': SOURCE, 'src/b.ts': SOURCE, 'src/c.ts': SOURCE };
+    const repo = makeRepo(files);
+    initGitRepo(repo);
+    const out = await new AssayReviewer({ hostedTransport: async () => HOSTED_LIVE }).review(
+      requestFor(repo, files),
+      { ...STAGE_DEFAULTS['project'], timeoutMs: 200_000 },
+    );
+    expect(out.warnings?.join(' ')).toMatch(/covers about 2 file\(s\) but 3 are in scope/);
+  });
+});
+
+describe('hosted transport — the key never escapes', () => {
+  const SECRET = 'lk_live_00000000000000000000000000000000';
+
+  function fetchStub(handler: (url: string, init: RequestInit) => Response): typeof fetch {
+    return (async (input: unknown, init: unknown) =>
+      handler(String(input), (init ?? {}) as RequestInit)) as unknown as typeof fetch;
+  }
+
+  it('sends the key in one Authorization header and in no other place', async () => {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    const repo = makeRepo({ 'src/user.ts': SOURCE });
+    initGitRepo(repo);
+
+    const reviewer = new AssayReviewer({
+      hosted: {
+        baseUrl: 'https://api.tryassay.ai',
+        apiKey: SECRET,
+        fetchFn: fetchStub((url, init) => {
+          seen.push({ url, init });
+          return new Response(JSON.stringify(HOSTED_LIVE), { status: 200 });
+        }),
+      },
+    });
+
+    const out = await reviewer.review(requestFor(repo, { 'src/user.ts': SOURCE }), STAGE_DEFAULTS['project']);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toBe(`https://api.tryassay.ai${HOSTED_VERIFY_PATH}`);
+    expect((seen[0]!.init.headers as Record<string, string>)['Authorization']).toBe(`Bearer ${SECRET}`);
+    expect(seen[0]!.init.body).not.toContain(SECRET);
+
+    // The whole surface a human or a report file ever sees.
+    const surface = [out.stdout, out.stderr, ...(out.warnings ?? [])].join('\n');
+    expect(surface).not.toContain(SECRET);
+  });
+
+  it('scrubs the key out of an error the server echoes back', async () => {
+    const repo = makeRepo({ 'src/user.ts': SOURCE });
+    initGitRepo(repo);
+
+    const reviewer = new AssayReviewer({
+      hosted: {
+        baseUrl: 'https://api.tryassay.ai',
+        apiKey: SECRET,
+        fetchFn: fetchStub(
+          () => new Response(`{"error":{"message":"bad key ${SECRET}"}}`, { status: 401 }),
+        ),
+      },
+    });
+
+    const out = await reviewer.review(requestFor(repo, { 'src/user.ts': SOURCE }), STAGE_DEFAULTS['project']);
+    const surface = [out.stdout, out.stderr, ...(out.warnings ?? [])].join('\n');
+
+    expect(surface).toMatch(/HTTP 401/);
+    expect(surface).toContain('[redacted]');
+    expect(surface).not.toContain(SECRET);
+  });
+
+  it('redacts nothing when there is nothing to redact', () => {
+    expect(redactSecret('plain text', undefined)).toBe('plain text');
+    expect(redactSecret('plain text', '')).toBe('plain text');
+    expect(redactSecret(`a ${SECRET} b`, SECRET)).toBe('a [redacted] b');
   });
 });

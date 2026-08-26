@@ -18,6 +18,12 @@ import { DEFAULT_MEMORY_PATH, loadMemory } from '../core/memory.js';
 import { parseConfig, STAGE_DEFAULTS, type GauntletConfig } from '../core/policy.js';
 import { STAGES } from '../core/schema.js';
 import { resolvePreset } from '../backends/presets.js';
+import {
+  DEFAULT_ASSAY_API_KEY_ENV,
+  HOSTED_MEASURED_LATENCY_MS,
+  HOSTED_MIN_TIMEOUT_MS,
+  HOSTED_VERIFY_PATH,
+} from '../backends/assay.js';
 import { CLAUDE_SETTINGS_PATH } from './init.js';
 import { CONFIG_FILE, GAUNTLET_DIR } from './review.js';
 import { PRE_COMMIT_HOOK_PATH } from '../triggers/precommit.js';
@@ -190,21 +196,65 @@ function checkBackend(
   }
 
   if (backend === 'assay') {
-    const argv = config?.assay?.command ?? ['assay', 'mcp'];
-    const binary = argv[0] ?? '';
-    const found = which(binary);
-    checks.push(
-      found === null
-        ? { name: 'backend', status: 'fail', detail: `assay backend needs "${binary}" but it is not on PATH` }
-        : { name: 'backend', status: 'ok', detail: `assay backend -> ${found}` },
-    );
+    const baseUrl = config?.assay?.baseUrl;
+
+    if (baseUrl === undefined) {
+      const argv = config?.assay?.command ?? ['assay', 'mcp'];
+      const binary = argv[0] ?? '';
+      const found = which(binary);
+      checks.push(
+        found === null
+          ? { name: 'backend', status: 'fail', detail: `assay backend needs "${binary}" but it is not on PATH` }
+          : { name: 'backend', status: 'ok', detail: `assay backend -> ${found}` },
+      );
+      checks.push({
+        name: 'assay egress',
+        status: 'ok',
+        detail: 'local Assay binary; no source leaves this machine',
+      });
+      return checks;
+    }
+
+    // Hosted. The local binary is irrelevant here, and reporting it missing
+    // would be a failure the user cannot act on and does not need to.
+    checks.push({
+      name: 'backend',
+      status: 'ok',
+      detail: `assay backend -> hosted ${baseUrl}${HOSTED_VERIFY_PATH} (no local binary needed)`,
+    });
     checks.push({
       name: 'assay egress',
-      status: config?.assay?.baseUrl === undefined ? 'ok' : 'warn',
+      status: 'warn',
       detail:
-        config?.assay?.baseUrl === undefined
-          ? 'local Assay binary; no source leaves this machine'
-          : 'assay.baseUrl is set: source is sent off this machine',
+        `assay.baseUrl is set: source is sent to ${baseUrl}, and one call costs ~${Math.round(
+          HOSTED_MEASURED_LATENCY_MS / 1000,
+        )}s per file (measured)` +
+        (config?.assay?.sendSource === true
+          ? ''
+          : ' — and assay.sendSource is not true, so every review will refuse to start'),
+    });
+
+    const keyEnv = config?.assay?.apiKeyEnv ?? DEFAULT_ASSAY_API_KEY_ENV;
+    const present = typeof env[keyEnv] === 'string' && env[keyEnv] !== '';
+    checks.push({
+      name: 'assay auth',
+      status: present ? 'ok' : 'fail',
+      detail: present
+        ? `${keyEnv} is visible (name only; the value is never printed)`
+        : `${keyEnv} is not set here, and the hosted transport cannot run without it`,
+    });
+
+    const tooTight = STAGES.filter((s) => {
+      const budget = config?.stages?.[s]?.timeoutMs ?? STAGE_DEFAULTS[s].timeoutMs;
+      return budget < HOSTED_MIN_TIMEOUT_MS;
+    });
+    checks.push({
+      name: 'assay stage budget',
+      status: tooTight.length > 0 ? 'warn' : 'ok',
+      detail:
+        tooTight.length > 0
+          ? `hosted assay refuses to run at ${tooTight.join(', ')}: their budgets are below the ${HOSTED_MIN_TIMEOUT_MS}ms minimum. Those stages need the local binary or a larger timeoutMs.`
+          : `every stage allows at least the ${HOSTED_MIN_TIMEOUT_MS}ms the hosted transport needs`,
     });
     return checks;
   }

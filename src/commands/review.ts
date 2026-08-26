@@ -77,7 +77,11 @@ export interface ReviewResult {
   policy: StagePolicy;
 }
 
-function selectReviewer(opts: ReviewOptions, config: GauntletConfig | undefined): Reviewer {
+function selectReviewer(
+  opts: ReviewOptions,
+  config: GauntletConfig | undefined,
+  policy: StagePolicy,
+): Reviewer {
   if (opts.reviewer) return opts.reviewer;
   const name = opts.backend ?? config?.backend ?? 'fake';
   if (name === 'fake') {
@@ -108,7 +112,14 @@ function selectReviewer(opts: ReviewOptions, config: GauntletConfig | undefined)
     });
   }
   if (name === 'assay') {
-    return assayReviewerFromConfig(config?.assay ?? {});
+    // The stage budget is part of whether an assay configuration is valid at
+    // all: the hosted transport cannot finish inside a stop-hook's minute, so
+    // it refuses here instead of burning the whole budget to prove it.
+    return assayReviewerFromConfig(config?.assay ?? {}, {
+      stage: policy.stage,
+      timeoutMs: policy.timeoutMs,
+      ...(opts.env ? { env: opts.env } : {}),
+    });
   }
   throw new ConfigError(`unknown backend "${name}"`);
 }
@@ -170,7 +181,7 @@ export async function review(opts: ReviewOptions): Promise<ReviewResult> {
   const memoryFile = path.resolve(repoRoot, opts.memoryPath ?? config?.memoryPath ?? DEFAULT_MEMORY_PATH);
   const { records, warnings: memoryWarnings } = loadMemory(memoryFile);
 
-  const reviewer = selectReviewer(opts, config);
+  const reviewer = selectReviewer(opts, config, policy);
 
   const request = buildReviewRequest({
     repoRoot,

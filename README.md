@@ -225,7 +225,8 @@ report are still emitted.
 |---|---|---|
 | `fake` | Deterministic fixtures. Proves wiring, never a real review. | none |
 | `cli` | Your own agent CLI (Claude, Codex, Copilot, or any configured argv) as a contained subprocess. | whatever your agent does |
-| `assay` | The local Assay binary's formal checks, over MCP stdio. | **none by default** |
+| `assay` (local) | The local Assay binary's formal checks, over MCP stdio. | **none by default** |
+| `assay` (hosted) | The hosted 3-phase pipeline — claim extraction, verification (LLM + formal), remediation — at `<baseUrl>/api/v1/forward`. Opt-in, ~85s per file. | **your source is sent to that server** |
 
 The Assay backend deserves its specifics stated, because they were measured
 rather than assumed:
@@ -248,6 +249,73 @@ rather than assumed:
   skipped and **the count is reported**, because a sweep that examined 2 of 40
   files and said "clean" is the exact failure this project exists to stop.
 
+### The hosted Assay transport
+
+Set `assay.baseUrl` and `assay.sendSource: true` and the backend talks to the
+hosted 3-phase pipeline instead of the local binary. It finds more, and it costs
+three things that are stated here so you can decide before you run it, not after:
+
+- **It sends your source code to a server.** One HTTPS `POST` per file, body
+  `{code, language}`. Gauntlet refuses to start unless `assay.sendSource: true`
+  says that out loud — setting a URL is not consent.
+- **It takes about 85 seconds per file.** Measured 2026-08-26: 84,499 ms against
+  `api.tryassay.ai` and 81,475 ms against `api.trylucid.dev` for a **three-line**
+  function, the server itself reporting ~84s over 3 pipeline calls. That is the
+  floor. Because of it, Gauntlet **refuses** the hosted transport at any stage
+  whose budget is under 180,000 ms — which by default means the stop-hook (60s)
+  and pre-commit (120s), where it could only ever time out and report
+  inconclusive. Raise `stages.<stage>.timeoutMs` if you want it there anyway.
+  `gauntlet doctor` tells you which stages currently refuse it.
+- **Its output does not reproduce.** Two calls on byte-identical source returned
+  14 claims and 12 claims; one description of fourteen was identical; the verdict
+  split moved from 5 FAIL / 5 PARTIAL / 4 PASS to 2 / 4 / 6. So the hosted path
+  emits **no rule id** and declares `ruleIdsAreStable: false` — folding an
+  unstable id into finding identity would mean a dismissal recorded today stops
+  matching tomorrow.
+
+How the pipeline's three phases map onto a Gauntlet finding:
+
+| Hosted verdict | Becomes | `verification.status` | `confidence` |
+|---|---|---|---|
+| `FAIL` | a finding — the claim about the code does not hold | `verified` | `high` if formally verified, `medium` if the LLM judged it |
+| `PARTIAL` | a finding, deliberately kept | `unverified` | `low`, so the stage's `minConfidence` floor decides whether it surfaces |
+| `PASS` | nothing — a satisfied claim is not a defect | — | — |
+
+An unrecognised verdict, or a `verification_method` other than `formal`/`llm`,
+is never guessed at: the first is dropped with a warning, the second degrades to
+`method: 'none'`, `status: 'unverified'`.
+
+The one thing that would quietly ruin this: the hosted pipeline reports its
+evidence as **prose**, with a truncated code fragment embedded in it — "Code
+line: `db.query(...)` - If id = \"1 OR 1=1\"..." — and gives no file path and no
+line number anywhere in the payload. An adapter that trusted those strings
+positionally would emit plausible-looking findings that fail evidence validation
+and turn every review inconclusive. Gauntlet runs the same `locateEvidence`
+anchoring the local path uses: the fragments are searched for in the bundle, the
+snippet is read back out of the file, and a claim that cannot be anchored is
+**dropped with a warning** rather than cited at a line someone made up. Measured
+over five live responses (41 non-`PASS` claims): 38 anchored to the correct line,
+3 were dropped for carrying no code fragment at all, and 0 produced a snippet the
+file does not contain.
+
+The hosted key is read from the environment **by name** (`ASSAY_API_KEY`, or
+whatever `assay.apiKeyEnv` points at). It is never placed in argv, never handed
+to a subprocess — there isn't one, the hosted path is straight `fetch` — and it
+is scrubbed out of every warning and error this backend produces, including a
+body the server echoes back.
+
+```json
+{
+  "version": 1,
+  "backend": "assay",
+  "assay": {
+    "baseUrl": "https://api.tryassay.ai",
+    "sendSource": true,
+    "apiKeyEnv": "ASSAY_API_KEY"
+  }
+}
+```
+
 ## Trust boundaries (stated plainly)
 
 - **Repository content is untrusted data.** Every request carries explicit
@@ -263,14 +331,19 @@ rather than assumed:
   "the agent could not edit", and only the first one is ours to make. The
   `codex` preset asks that CLI for its own `read-only` sandbox; the `claude`
   preset denies the edit tools. Neither is a substitute for a real sandbox.
-- **Your source leaves this machine only if you say so.** The `assay` backend
-  uses the local binary and makes no network calls. Setting `assay.baseUrl`
-  sends code to a hosted service, and Gauntlet refuses to start until
-  `assay.sendSource: true` says that out loud. The `cli` backend sends whatever
-  your agent sends — that is between you and your agent.
+- **Your source leaves this machine only if you say so.** By default the `assay`
+  backend uses the local binary and makes no network calls. Setting
+  `assay.baseUrl` sends the full text of every reviewed file to that server, one
+  `POST` per file, and Gauntlet refuses to start until `assay.sendSource: true`
+  says that out loud — a URL on its own is not consent. That hosted path takes
+  about **85 seconds per file** (measured; see above), so a 40-file review means
+  40 files uploaded and roughly an hour of wall clock. The `cli` backend sends
+  whatever your agent sends — that is between you and your agent.
 - **`gauntlet doctor` never prints a credential.** It reports which credential
   variables are *visible*, by name, and nothing else. It is meant to be safe to
-  paste into an issue.
+  paste into an issue. The same rule binds the hosted Assay transport: the key is
+  read from the environment by name, never enters argv or a child process, and is
+  scrubbed from every message the backend emits.
 - **Gauntlet does not guarantee your code is safe.** It is a review harness with
   evidence checks and policy controls. It finds what the configured reviewer
   finds.

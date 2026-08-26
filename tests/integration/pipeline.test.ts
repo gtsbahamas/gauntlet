@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { review } from '../../src/commands/review.js';
 import { dismiss } from '../../src/commands/dismiss.js';
 import { FakeReviewer } from '../../src/backends/fake.js';
+import { AssayReviewer } from '../../src/backends/assay.js';
+import { ConfigError } from '../../src/core/errors.js';
 import { runReview } from '../../src/core/runner.js';
 import { buildReviewRequest } from '../../src/core/context.js';
 import { STAGE_DEFAULTS } from '../../src/core/policy.js';
@@ -377,5 +379,123 @@ describe('report contract', () => {
   it('shows the dismiss command next to each finding', async () => {
     const { terminal, report } = await run('critical-finding');
     expect(terminal).toContain(`gauntlet dismiss ${report.findings[0]!.id}`);
+  });
+});
+
+/**
+ * The hosted Assay transport, through the whole engine.
+ *
+ * The response fixture is a real one (see tests/unit/assay.test.ts); only the
+ * network hop is replaced, because a real hosted call takes ~85 seconds and a
+ * test suite that costs a minute and a half per run stops being run.
+ */
+describe('hosted assay end to end', () => {
+  const HOSTED_FAIL = {
+    claims: {
+      items: [
+        {
+          id: 'CLAIM-001',
+          category: 'security',
+          severity: 'critical',
+          description: 'SQL query safely handles user input without SQL injection vulnerabilities',
+        },
+      ],
+    },
+    verification: {
+      items: [
+        {
+          claimId: 'CLAIM-001',
+          verdict: 'FAIL',
+          reasoning: '[FORMALLY VERIFIED] SQL string concatenation detected — potential SQL injection risk.',
+          evidence:
+            'Code line: `db.query(`SELECT * FROM users WHERE id = ${id}`)` - If id = "1 OR 1=1", the query returns all users.',
+          verification_method: 'formal',
+        },
+      ],
+    },
+    remediation: {
+      items: [
+        {
+          claimId: 'CLAIM-001',
+          title: 'Replace string concatenation with parameterized query',
+          codeGuidance: 'Use `db.query("SELECT * FROM users WHERE id = ?", [id])` instead.',
+        },
+      ],
+    },
+  };
+
+  it('cites the real SQL line and validates as exact evidence', async () => {
+    const repoRoot = makeRepo(SAMPLE_FILES);
+    const result = await review({
+      repoRoot,
+      stage: 'project',
+      explicitFiles: ['src/user.ts'],
+      writeReport: false,
+      reviewer: new AssayReviewer({ hostedTransport: async () => HOSTED_FAIL }),
+    });
+
+    const sqlLine =
+      fs
+        .readFileSync(path.join(repoRoot, 'src/user.ts'), 'utf8')
+        .split('\n')
+        .findIndex((l) => l.includes('db.query')) + 1;
+
+    expect(result.report.findings).toHaveLength(1);
+    const finding = result.report.findings[0]!;
+    expect(finding.evidence.file).toBe('src/user.ts');
+    expect(finding.evidence.startLine).toBe(sqlLine);
+    // Not "reanchored", not dropped: the snippet is at the line it was cited at.
+    expect(finding.evidenceStatus).toBe('exact');
+    expect(finding.verification).toEqual({
+      method: 'formal',
+      status: 'verified',
+      details: 'assay hosted: claim verdict FAIL via formal',
+    });
+    // The suggestion is the remediation phase's codeGuidance, not a one-liner.
+    expect(finding.suggestion).toContain('db.query("SELECT * FROM users WHERE id = ?", [id])');
+    expect(result.report.reviewOutcome).toBe('findings');
+    // Hosted rule ids do not reproduce, so identity falls back to the llm family.
+    expect(finding.ruleId).toBe('llm/security-general');
+  });
+
+  it('refuses to start when a hosted URL is configured without source-egress consent', async () => {
+    const repoRoot = makeRepo(SAMPLE_FILES);
+    let thrown: unknown;
+    try {
+      await review({
+        repoRoot,
+        stage: 'project',
+        explicitFiles: ['src/user.ts'],
+        writeReport: false,
+        config: {
+          version: 1,
+          backend: 'assay',
+          assay: { baseUrl: 'https://api.tryassay.ai' },
+        },
+      });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(ConfigError);
+    expect((thrown as ConfigError).exitCode).toBe(3);
+    expect((thrown as Error).message).toMatch(/sends your source code off this machine/);
+  });
+
+  it('refuses the hosted transport at a stage whose budget cannot hold it', async () => {
+    const repoRoot = makeRepo(SAMPLE_FILES);
+    await expect(
+      review({
+        repoRoot,
+        stage: 'pre-commit',
+        explicitFiles: ['src/user.ts'],
+        writeReport: false,
+        env: { ASSAY_API_KEY: 'k' },
+        config: {
+          version: 1,
+          backend: 'assay',
+          assay: { baseUrl: 'https://api.tryassay.ai', sendSource: true },
+        },
+      }),
+    ).rejects.toThrow(/could only ever time out/);
   });
 });
