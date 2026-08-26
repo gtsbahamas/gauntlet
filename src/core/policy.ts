@@ -170,6 +170,12 @@ export const ConfigSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * Fake-backend settings. Not only a test seam: this is how someone
+     * confirms a freshly installed hook actually fires — pin a fixture, make a
+     * commit, and see the gate react without paying for a real agent.
+     */
+    fake: z.object({ fixture: z.string().min(1).optional() }).strict().optional(),
     assay: z.object({ baseUrl: z.string().optional(), sendSource: z.boolean().optional() }).optional(),
   })
   .strict();

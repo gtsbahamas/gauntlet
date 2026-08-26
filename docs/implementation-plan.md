@@ -18,10 +18,10 @@ only "done" if it has passing tests behind it.
 | 8 | fake reviewer backend | done | `src/backends/fake.ts` |
 | 9 | shared runner and report output | done | `src/core/runner.ts`, `src/output/` |
 | 10 | CLI backend and process controls | done | `src/backends/cli.ts`, `presets.ts`, `prompt.ts`, `src/core/worktree.ts` |
-| 11 | pre-commit trigger | partial — scope resolution and policy exist; the hook adapter does not | `src/triggers/precommit.ts` |
-| 12 | branch/CI trigger | partial — merge-base scope and protected memory exist; no workflow file | `src/triggers/branch.ts` |
-| 13 | stop-hook adapters | not started | `src/triggers/stophook.ts` |
-| 14 | project review command | partial — `--stage=project` works; no scheduled entry point | `src/triggers/project.ts` |
+| 11 | pre-commit trigger | done | `src/triggers/precommit.ts` |
+| 12 | branch/CI trigger | done | `src/triggers/branch.ts` |
+| 13 | stop-hook adapters | done | `src/triggers/stophook.ts` |
+| 14 | project review command | done | `src/triggers/project.ts` |
 | 15 | Assay backend | not started | `src/backends/assay.ts` |
 | 16 | `init`, `doctor`, docs, dogfood CI | not started (`gauntlet init` and `gauntlet doctor` exit 3 and say so) | `src/commands/` |
 
@@ -47,6 +47,27 @@ the SQL injection and the plaintext password comparison in a seeded repo, cited
 evidence that validated `exact` against the bundle, exited 1, and left
 `git status` empty.
 
+**Slice 3 (steps 11-14) is complete and closed:** all four triggers are thin
+adapters over the one runner. 299 tests pass; `tsc --noEmit` is clean.
+
+Verified live on 2026-08-26, not only in fixtures:
+
+- All four stages run against this repository and resolve four genuinely
+  different scopes from one engine — stop-hook saw the uncommitted edits to
+  `src/cli.ts` and `src/commands/review.ts`, pre-commit saw an empty index and
+  never started a backend, branch saw the `HEAD~1` delta, project swept the
+  whole tree.
+- The stop-hook round trip in a scratch repository: blocked with
+  `{"decision":"block","reason":...}` and exit 0, the reason's own dismiss
+  command was run verbatim, and the identical turn then passed with an empty
+  stdout.
+- The generated pre-commit hook driven by real `git commit`: blocked the commit
+  (nothing in `git log`), let it through under `GAUNTLET_SKIP=1`, and failed
+  closed with the bypass printed when `gauntlet` was absent from `PATH`.
+- `--format=github` emitted one workflow command per finding with `:` escaped
+  as `%3A` in properties and newlines as `%0A` in the message, and wrote the
+  summary table to `$GITHUB_STEP_SUMMARY`.
+
 ## What "done" means for the remaining steps
 
 **10 — CLI backend.** `spawn` with an argument array, never a shell. Explicit
@@ -55,11 +76,6 @@ and worktree status captured before and after so a mutating agent is detected.
 Presets for Claude CLI, Codex CLI and Copilot CLI as config entries, not code
 paths. The security test that asserts no `exec`/`shell: true` anywhere in `src/`
 already guards this before it is written.
-
-**11-14 — triggers.** Thin by contract: assemble stage context, call the shared
-runner, render output, map to an exit code. Any trigger that grows its own review
-logic is a bug. The runner already takes all four stages, and the cross-stage
-dismissal test already proves memory reaches every one of them.
 
 **15 — Assay backend.** Behind the adapter. Formal/LLM/verified metadata maps
 into the core's optional `verification` structure; nothing Assay-shaped reaches
@@ -147,3 +163,59 @@ is work the author chose not to commit.
 **`gauntlet.json` rejects unknown keys.** A typo'd `backned` that silently
 reviews with defaults is how a gate ends up doing nothing while looking
 configured.
+
+## Decisions taken during slice 3
+
+**One stop-hook adapter serves both Claude Code and Codex CLI.** Not an
+assumption — Codex's native binary embeds the JSON schemas for its own hooks,
+and `stop.command.output` documents the compatibility in the `reason` field:
+*"Claude requires `reason` when `decision` is `block`; we enforce that semantic
+rule during output parsing rather than in the JSON schema."* Both hosts name the
+event `Stop`, both send `cwd` / `session_id` / `transcript_path` /
+`stop_hook_active`, and both reject a block carrying an empty reason. So the
+adapter speaks the intersection and is tested against it.
+
+**The adapter emits only `decision` and `reason`.** `systemMessage`, `continue`,
+`stopReason` and `suppressOutput` exist in Codex's schema and are not verified on
+Claude Code's Stop event. A field that is right on one host and unverified on the
+other has no place in an adapter that claims to serve both. A non-blocking result
+therefore says its piece on stderr and writes nothing to stdout.
+
+**`stop_hook_active` is honoured before anything else.** Both hosts set it while
+replaying a turn a hook already blocked. Reviewing again there is how an agent
+session gets stuck bouncing off its own reviewer, so it short-circuits ahead of
+even resolving the repository.
+
+**Every stop-hook failure path allows the turn.** Not a repository, malformed
+payload, unknown backend, reviewer that threw — all of them exit 0 with a note on
+stderr. A reviewer that wedges an agent session is worse than one that misses a
+finding, and the hook is not the only checkpoint.
+
+**The pre-commit hook fails closed.** A gate that waves commits through when its
+own binary is missing looks configured and does nothing, and nobody audits a
+check they believe is running. It prints the bypass (`GAUNTLET_SKIP=1`,
+`--no-verify`) on the way out, so a human is never stuck and the bypass is a
+deliberate act that lands in shell history. `.git/hooks` is not cloned, so this
+cannot ambush a contributor who never installed Gauntlet.
+
+**The empty-scope short-circuit lives in the runner, not in each trigger.**
+Surfaced by building these adapters: a commit that stages only ignored files, or
+a turn that touched nothing reviewable, would spawn an agent and burn the whole
+stage timeout to reach "clean". `runReview` now returns early when the bundle is
+empty and says so in a warning, so an empty scope never quietly resembles a real
+pass. Every trigger inherits it.
+
+**`gauntlet.json` gained `fake.fixture`.** Found while proving the stop-hook end
+to end: there was no way to make an installed hook demonstrate itself without a
+real agent. Pinning a fixture is how someone confirms a fresh hook actually fires.
+An unknown fixture name is a configuration error, not a silent default.
+
+**`--format` replaces `--json`, which still works.** `--json` alongside a
+conflicting `--format` is rejected rather than silently resolved, on the same
+principle as the strict config parser: two flags disagreeing about output is a
+mistake worth surfacing, not arbitrating.
+
+**The project workflow inspects its exit code instead of swallowing it.** The
+stage is report-only, but blanket-ignoring the exit status would hide exit 3 (bad
+configuration) and exit 2 (the reviewer failed) along with the findings — the two
+things a 3am scheduled sweep most needs to shout about.

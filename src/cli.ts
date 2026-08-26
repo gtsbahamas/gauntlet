@@ -7,6 +7,7 @@
  * `runCli` returns its output instead of printing it, so the whole surface is
  * testable without spawning a process.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError, GauntletError, EXIT_INVALID_USAGE, type ExitCode } from './core/errors.js';
 import { STAGES, type Stage } from './core/schema.js';
@@ -15,6 +16,8 @@ import { review } from './commands/review.js';
 import { dismiss } from './commands/dismiss.js';
 import { FAKE_FIXTURES, type FakeFixture } from './backends/fake.js';
 import { renderTerminal } from './output/terminal.js';
+import { renderAnnotations, renderJobSummary } from './triggers/branch.js';
+import { parsePayload, readStdin, runStopHook } from './triggers/stophook.js';
 
 export interface CliResult {
   exitCode: ExitCode;
@@ -27,6 +30,7 @@ const USAGE = `gauntlet - one review engine, four checkpoints
 Usage:
   gauntlet review --stage=<stop-hook|pre-commit|branch|project> [options]
   gauntlet dismiss <finding-id> --reason "<why>" [options]
+  gauntlet stop-hook [--repo=<path>]
   gauntlet --help | --version
 
 Review options:
@@ -40,9 +44,15 @@ Review options:
   --blocking=<severity>    critical|high|medium|low|info|none
   --min-confidence=<c>     high|medium|low
   --inconclusive=<b>       pass|warn|block
-  --json                   print the JSON report instead of terminal output
+  --format=<f>             terminal (default) | json | github
+  --json                   alias for --format=json
   --verbose                show snippets and every warning
   --no-write               do not write .gauntlet/last-report.json
+
+Stop-hook:
+  Reads a Claude Code / Codex CLI Stop-hook payload on stdin and writes
+  {"decision":"block","reason":"..."} when the gate blocks. Always exits 0:
+  a review hook must never wedge an agent session.
 
 Dismiss options:
   --reason=<text>          required; recorded verbatim and shown to future reviews
@@ -71,6 +81,7 @@ interface ParsedArgs {
  */
 const VALUE_FLAGS = new Set([
   'stage',
+  'format',
   'repo',
   'backend',
   'fixture',
@@ -182,12 +193,78 @@ async function runReviewCommand(args: ParsedArgs, env: NodeJS.ProcessEnv, cwd: s
     writeReport: args.flags.get('no-write') === undefined,
   });
 
+  const format = resolveFormat(args);
+
+  if (format === 'github') {
+    // The summary is a side effect on a file the runner owns, not stdout: the
+    // annotations have to be the only thing on stdout or GitHub will not parse
+    // them as workflow commands.
+    const summaryPath = env['GITHUB_STEP_SUMMARY'];
+    let stderr = '';
+    if (summaryPath !== undefined && summaryPath !== '') {
+      try {
+        fs.appendFileSync(summaryPath, `${renderJobSummary(result.report)}\n`, 'utf8');
+      } catch (err) {
+        // A summary that cannot be written must not change the gate's verdict.
+        stderr = `gauntlet: could not write the job summary: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+    return { exitCode: result.exitCode, stdout: renderAnnotations(result.report, result.policy), stderr };
+  }
+
   const stdout =
-    args.flags.get('json') !== undefined
+    format === 'json'
       ? result.json
       : renderTerminal(result.report, { verbose: args.flags.get('verbose') !== undefined });
 
   return { exitCode: result.exitCode, stdout, stderr: '' };
+}
+
+const FORMATS = ['terminal', 'json', 'github'] as const;
+type Format = (typeof FORMATS)[number];
+
+/** `--json` predates `--format` and still works; they must not disagree. */
+function resolveFormat(args: ParsedArgs): Format {
+  const explicit = stringFlag(args, 'format');
+  const jsonFlag = args.flags.get('json') !== undefined;
+
+  if (explicit === undefined) return jsonFlag ? 'json' : 'terminal';
+  if (!(FORMATS as readonly string[]).includes(explicit)) {
+    throw new ConfigError(`unknown format "${explicit}"; expected one of ${FORMATS.join(', ')}`);
+  }
+  if (jsonFlag && explicit !== 'json') {
+    throw new ConfigError(`--json conflicts with --format=${explicit}; pass only one`);
+  }
+  return explicit as Format;
+}
+
+/**
+ * The agent stop-hook entry point. Blocking is expressed in the JSON on stdout,
+ * never in the exit code, and every failure path allows the turn: a reviewer
+ * that wedges an agent session is worse than one that misses a finding.
+ */
+async function runStopHookCommand(
+  args: ParsedArgs,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  stdin: NodeJS.ReadableStream,
+): Promise<CliResult> {
+  const raw = await readStdin(stdin);
+  const payload = parsePayload(raw);
+  if (payload === null) {
+    return {
+      exitCode: 0,
+      stdout: '',
+      stderr: 'gauntlet: stop-hook payload was not a JSON object; allowing the turn to end',
+    };
+  }
+
+  const result = await runStopHook({
+    payload,
+    cwd: path.resolve(cwd, stringFlag(args, 'repo') ?? '.'),
+    env,
+  });
+  return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }
 
 function runDismissCommand(args: ParsedArgs, cwd: string): CliResult {
@@ -224,6 +301,7 @@ export async function runCli(
   argv: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
   cwd: string = process.cwd(),
+  stdin: NodeJS.ReadableStream = process.stdin,
 ): Promise<CliResult> {
   const args = parseArgs(argv);
 
@@ -240,6 +318,8 @@ export async function runCli(
         return await runReviewCommand(args, env, cwd);
       case 'dismiss':
         return runDismissCommand(args, cwd);
+      case 'stop-hook':
+        return await runStopHookCommand(args, env, cwd, stdin);
       case 'init':
       case 'doctor':
         throw new ConfigError(`"gauntlet ${args.command}" is not implemented in this build`);

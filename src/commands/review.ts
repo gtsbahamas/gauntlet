@@ -12,10 +12,10 @@ import { randomUUID } from 'node:crypto';
 import { buildReviewRequest } from '../core/context.js';
 import { ConfigError } from '../core/errors.js';
 import { DEFAULT_MEMORY_PATH, loadMemory, newRecordIdsInChange } from '../core/memory.js';
-import { parseConfig, resolvePolicy, type GauntletConfig, type PolicyOverride } from '../core/policy.js';
+import { parseConfig, resolvePolicy, type GauntletConfig, type PolicyOverride, type StagePolicy } from '../core/policy.js';
 import { runReview } from '../core/runner.js';
 import type { Report, Stage, VerdictRecord } from '../core/schema.js';
-import { FakeReviewer, type FakeFixture } from '../backends/fake.js';
+import { FAKE_FIXTURES, FakeReviewer, type FakeFixture } from '../backends/fake.js';
 import { CliReviewer } from '../backends/cli.js';
 import type { Reviewer } from '../backends/types.js';
 import { exitCodeForReport, type ExitCode } from '../output/exit-codes.js';
@@ -67,13 +67,29 @@ export interface ReviewResult {
   terminal: string;
   json: string;
   reportPath?: string;
+  /**
+   * The policy this run actually resolved. Renderers that classify findings
+   * (the GitHub annotation level, for one) need the same blocking threshold the
+   * gate used; re-resolving it downstream is how two parts of one run end up
+   * disagreeing about what "blocking" meant.
+   */
+  policy: StagePolicy;
 }
 
 function selectReviewer(opts: ReviewOptions, config: GauntletConfig | undefined): Reviewer {
   if (opts.reviewer) return opts.reviewer;
   const name = opts.backend ?? config?.backend ?? 'fake';
   if (name === 'fake') {
-    return new FakeReviewer(opts.fixture !== undefined ? { fixture: opts.fixture } : {});
+    // An explicit --fixture wins over the configured one; a config fixture that
+    // is not a real fixture name is a configuration error, not a silent default.
+    const configured = config?.fake?.fixture;
+    if (configured !== undefined && !(FAKE_FIXTURES as readonly string[]).includes(configured)) {
+      throw new ConfigError(
+        `unknown fake fixture "${configured}" in gauntlet.json; expected one of ${FAKE_FIXTURES.join(', ')}`,
+      );
+    }
+    const fixture = opts.fixture ?? (configured as FakeFixture | undefined);
+    return new FakeReviewer(fixture !== undefined ? { fixture } : {});
   }
   if (name === 'cli') {
     const cli = config?.cli;
@@ -192,6 +208,7 @@ export async function review(opts: ReviewOptions): Promise<ReviewResult> {
     exitCode: exitCodeForReport(report, policy),
     terminal: renderTerminal(report),
     json,
+    policy,
   };
 
   if (opts.writeReport !== false) {

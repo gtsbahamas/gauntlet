@@ -73,10 +73,60 @@ worktree **photographed before and after**. If it edits a file, the review is
 
 ```
 gauntlet review --stage=<stop-hook|pre-commit|branch|project> [options]
+gauntlet review --format=<terminal|json|github>
 gauntlet dismiss <finding-id> --reason "<why>" [--scope=…] [--expires=…]
+gauntlet stop-hook            reads a Stop-hook payload on stdin
 gauntlet init      (not implemented yet)
 gauntlet doctor    (not implemented yet)
 ```
+
+## Wiring the four checkpoints
+
+Until `gauntlet init` lands, the adapters are exported and the wiring is manual.
+Each one is thin: it assembles stage context, calls the one runner, renders, and
+maps to an exit code.
+
+**Agent stop-hook.** `gauntlet stop-hook` speaks the Stop-hook protocol that
+Claude Code and Codex CLI share — a JSON payload on stdin, and
+`{"decision":"block","reason":"…"}` on stdout when the gate blocks. It always
+exits 0, and every failure path (not a repository, malformed payload, reviewer
+crashed) lets the turn end with a note on stderr. A reviewer that wedges an agent
+session is worse than one that misses a finding.
+
+For Claude Code, in `settings.json`:
+
+```json
+{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "gauntlet stop-hook", "timeout": 90 }] }] } }
+```
+
+`stop_hook_active` is honoured, so a blocked turn is never blocked twice by this
+hook.
+
+**Pre-commit.** Generate the hook with `preCommitScript()` from
+`src/triggers/precommit.ts` and write it to `.git/hooks/pre-commit` (mode 755).
+It reviews the staged diff, skips when nothing is staged, and **fails closed** if
+Gauntlet cannot run — printing the bypass on the way out:
+
+```
+GAUNTLET_SKIP=1 git commit ...     # skip this hook
+git commit --no-verify ...         # skip every pre-commit hook
+```
+
+A gate that waves commits through when its own binary is missing looks
+configured and does nothing.
+
+**Branch / CI.** `branchWorkflow()` in `src/triggers/branch.ts` emits a GitHub
+Actions workflow. `--format=github` puts one annotation per finding on the
+changed lines of the PR diff and writes a summary table to
+`$GITHUB_STEP_SUMMARY`. The workflow checks out with `fetch-depth: 0`, which is
+load-bearing: without full history there is no merge base and the branch scope
+silently degrades to the wrong diff.
+
+**Project.** `projectWorkflow()` in `src/triggers/project.ts` emits a scheduled
+sweep. It is report-only — it never fails a build over a pre-existing finding —
+but it does fail loudly on exit 3 (bad configuration) and exit 2 (the reviewer
+failed), because a 3am job that cannot tell those from "clean" is worse than no
+job. Run it by hand any time with `gauntlet review --stage=project`.
 
 ## Exit codes
 
@@ -190,9 +240,14 @@ stage override → CLI flags → environment variables.
   "stages": {
     "stop-hook": { "blockingSeverity": "critical" },
     "pre-commit": { "blockingSeverity": "high", "inconclusiveBehavior": "block" }
-  }
+  },
+  "fake": { "fixture": "critical-finding" }
 }
 ```
+
+`fake.fixture` pins what the fake backend reports. It is how you confirm a
+freshly installed hook actually fires — pin a fixture, make a commit, watch the
+gate react — without paying for a real agent.
 
 Unknown keys are rejected. A typo that silently reviews with defaults is how a
 gate ends up doing nothing while looking configured.

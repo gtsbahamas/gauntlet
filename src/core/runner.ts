@@ -87,6 +87,16 @@ export async function runReview(opts: RunOptions): Promise<Report> {
     };
   };
 
+  // 0 — nothing to review is not a reason to start an agent. Every trigger hits
+  // this: a commit that stages only ignored files, a turn that touched nothing
+  // reviewable. Spawning a backend to look at an empty bundle burns the stage's
+  // whole timeout to reach the same answer. Empty scope is genuinely clean —
+  // and it says so in a warning rather than silently looking like a real pass.
+  if (opts.request.bundle.files.length === 0) {
+    warnings.push('no files in scope; the reviewer backend was not invoked');
+    return finish([], 0, 0, false);
+  }
+
   // 1 — capture raw output.
   let output: RawOutput;
   try {

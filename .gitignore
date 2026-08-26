@@ -3,3 +3,9 @@ dist/
 coverage/
 *.tsbuildinfo
 .DS_Store
+
+# Gauntlet run artifacts. NOT .gauntlet/ wholesale: the verdict memory at
+# .gauntlet/memory.jsonl is the shared record of what the team already
+# adjudicated, and it belongs in the repository. Only the transient report
+# of the last run is ignored.
+.gauntlet/last-report.json
