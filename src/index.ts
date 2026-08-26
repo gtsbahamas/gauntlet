@@ -47,6 +47,19 @@ export type { CliReviewerOptions } from './backends/cli.js';
 export { CLI_PRESETS, BASE_ENV_ALLOWLIST, resolvePreset } from './backends/presets.js';
 export type { CliPreset, PromptTransport } from './backends/presets.js';
 export { buildReviewerPrompt } from './backends/prompt.js';
+export {
+  chainedPreCommitScript,
+  collisionNote,
+  identifyPreCommitHook,
+  preCommitScript,
+  CHAINED_HOOK_PATH,
+  DEFAULT_SKIP_ENV,
+  GAUNTLET_CHAIN_MARKER,
+  GAUNTLET_HOOK_MARKER,
+  KNOWN_HOOKS,
+  PRE_COMMIT_HOOK_PATH,
+} from './triggers/precommit.js';
+export type { ChainedPreCommitOptions, HookIdentity, KnownHook, PreCommitScriptOptions } from './triggers/precommit.js';
 export { snapshotWorktree, diffSnapshots } from './core/worktree.js';
 export type { WorktreeSnapshot } from './core/worktree.js';
 export type { FakeFixture, FakeReviewerOptions } from './backends/fake.js';

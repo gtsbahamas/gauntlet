@@ -11,12 +11,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildPlan, detectHarnesses, init, CLAUDE_SETTINGS_PATH } from '../../src/commands/init.js';
 import { doctor, resolveOnPath } from '../../src/commands/doctor.js';
-import { PRE_COMMIT_HOOK_PATH } from '../../src/triggers/precommit.js';
+import {
+  identifyPreCommitHook,
+  CHAINED_HOOK_PATH,
+  GAUNTLET_CHAIN_MARKER,
+  PRE_COMMIT_HOOK_PATH,
+} from '../../src/triggers/precommit.js';
 import { BRANCH_WORKFLOW_PATH } from '../../src/triggers/branch.js';
 import { PROJECT_WORKFLOW_PATH } from '../../src/triggers/project.js';
 import { cleanupRepos, commitAll, initGitRepo, makeRepo, writeFiles } from '../fixtures/repo.js';
 
 afterEach(cleanupRepos);
+
+/** The real thing, read out of shipsafe-mcp's own dist/install_hooks.js. */
+const SHIPSAFE_HOOK = [
+  '#!/usr/bin/env bash',
+  '# ShipSafe pre-commit hook',
+  '# Managed by: npx shipsafe-mcp install-hooks',
+  'npx -y shipsafe-mcp scan . --severity "$THRESHOLD" --quiet',
+  '',
+].join('\n');
 
 const noHarnesses = (): { claudeCode: boolean; codex: boolean } => ({ claudeCode: false, codex: false });
 const allHarnesses = (): { claudeCode: boolean; codex: boolean } => ({ claudeCode: true, codex: true });
@@ -220,7 +234,37 @@ describe('gauntlet doctor', () => {
     writeFiles(repo, { [PRE_COMMIT_HOOK_PATH]: '#!/bin/sh\nexit 0\n' });
 
     const result = doctor({ repoRoot: repo, env: {}, which: present });
-    expect(result.output).toMatch(/does not mention gauntlet/);
+    expect(result.output).toMatch(/did not install and does not recognise/);
+    expect(result.output).toMatch(/--merge-precommit/);
+  });
+
+  it('names a recognised neighbour rather than shrugging at it', () => {
+    const repo = newRepo();
+    writeFiles(repo, { [PRE_COMMIT_HOOK_PATH]: SHIPSAFE_HOOK });
+    fs.chmodSync(path.join(repo, PRE_COMMIT_HOOK_PATH), 0o755);
+
+    const result = doctor({ repoRoot: repo, env: {}, which: present });
+    expect(result.output).toMatch(/shipsafe-mcp \(Seatrial Sentinel\) owns this hook, not gauntlet/);
+    expect(result.output).toMatch(/scans staged source files/);
+    expect(result.output).toMatch(/--merge-precommit/);
+  });
+
+  it('reports a chained hook as healthy, and notices when its other half vanishes', () => {
+    const repo = newRepo();
+    writeFiles(repo, { [PRE_COMMIT_HOOK_PATH]: SHIPSAFE_HOOK });
+    fs.chmodSync(path.join(repo, PRE_COMMIT_HOOK_PATH), 0o755);
+    init({ repoRoot: repo, mergePreCommit: true });
+
+    expect(doctor({ repoRoot: repo, env: {}, which: present }).output).toMatch(
+      /chained: \.git\/hooks\/pre-commit\.local runs first, then gauntlet/,
+    );
+
+    // Someone deletes the chained half. The dispatcher still runs, so the repo
+    // looks wired while one of the two gates has silently stopped existing.
+    fs.rmSync(path.join(repo, CHAINED_HOOK_PATH));
+    expect(doctor({ repoRoot: repo, env: {}, which: present }).output).toMatch(
+      /is gone — only gauntlet runs now/,
+    );
   });
 
   it('reports source egress, its real cost, and which stages refuse it', () => {
@@ -331,5 +375,95 @@ describe('resolveOnPath', () => {
   it('returns null for a missing binary and for an empty PATH', () => {
     expect(resolveOnPath('definitely-not-a-real-binary-xyz', { PATH: '/usr/bin' })).toBeNull();
     expect(resolveOnPath('anything', {})).toBeNull();
+  });
+});
+
+/**
+ * `.git/hooks/pre-commit` is one slot and more than one tool wants it. Before
+ * this, Gauntlet's answer was "exists (left unchanged)" — true, and useless: it
+ * never said what the incumbent was, whether it overlapped, or what to do. The
+ * user ended up half-installed and un-warned, with a hook from one product and
+ * an engine from another, both shipped by the same house.
+ */
+describe('sharing the pre-commit slot', () => {
+  it('recognises the neighbour by its own install marker', () => {
+    expect(identifyPreCommitHook(SHIPSAFE_HOOK)).toMatchObject({
+      kind: 'known',
+      hook: { id: 'shipsafe-mcp' },
+    });
+    expect(identifyPreCommitHook(null)).toEqual({ kind: 'absent' });
+    expect(identifyPreCommitHook('#!/bin/sh\nexit 0\n')).toEqual({ kind: 'unknown' });
+  });
+
+  it('names it in the init output instead of shrugging', () => {
+    const repo = newRepo();
+    writeFiles(repo, { [PRE_COMMIT_HOOK_PATH]: SHIPSAFE_HOOK });
+
+    const result = init({ repoRoot: repo, detect: noHarnesses });
+
+    expect(result.output).toMatch(/exists\s+\.git\/hooks\/pre-commit — shipsafe-mcp \(Seatrial Sentinel\)/);
+    expect(result.output).toMatch(/one checkpoint/);
+    expect(result.output).toMatch(/four checkpoints/);
+    // The disagreement that actually bites: one fails open, the other closed.
+    expect(result.output).toMatch(/lets a commit through when its own scan/);
+    expect(result.output).toMatch(/gauntlet init --merge-precommit/);
+    // And it still did not touch the file.
+    expect(fs.readFileSync(path.join(repo, PRE_COMMIT_HOOK_PATH), 'utf8')).toBe(SHIPSAFE_HOOK);
+  });
+
+  it('merges on request: the incumbent is preserved, not replaced', () => {
+    const repo = newRepo();
+    writeFiles(repo, { [PRE_COMMIT_HOOK_PATH]: SHIPSAFE_HOOK });
+
+    const result = init({ repoRoot: repo, mergePreCommit: true, detect: noHarnesses });
+
+    expect(fs.readFileSync(path.join(repo, CHAINED_HOOK_PATH), 'utf8')).toBe(SHIPSAFE_HOOK);
+    const dispatcher = fs.readFileSync(path.join(repo, PRE_COMMIT_HOOK_PATH), 'utf8');
+    expect(dispatcher).toContain(GAUNTLET_CHAIN_MARKER);
+    expect(dispatcher).toContain('pre-commit.local');
+    expect(dispatcher).toContain('review --stage=pre-commit');
+    expect(result.output).toMatch(/previous hook preserved at \.git\/hooks\/pre-commit\.local/);
+    // Both files executable, or git skips one of them without a word.
+    for (const rel of [PRE_COMMIT_HOOK_PATH, CHAINED_HOOK_PATH]) {
+      expect(fs.statSync(path.join(repo, rel)).mode & 0o111).toBeGreaterThan(0);
+    }
+  });
+
+  it('refuses to bury something already parked in the landing spot', () => {
+    const repo = newRepo();
+    writeFiles(repo, {
+      [PRE_COMMIT_HOOK_PATH]: SHIPSAFE_HOOK,
+      [CHAINED_HOOK_PATH]: '#!/bin/sh\necho "someone else was here first"\n',
+    });
+
+    const result = init({ repoRoot: repo, mergePreCommit: true, detect: noHarnesses });
+
+    expect(result.output).toMatch(/already exists; move it aside first so nothing is buried/);
+    expect(fs.readFileSync(path.join(repo, PRE_COMMIT_HOOK_PATH), 'utf8')).toBe(SHIPSAFE_HOOK);
+    expect(fs.readFileSync(path.join(repo, CHAINED_HOOK_PATH), 'utf8')).toContain('was here first');
+  });
+
+  it('is idempotent: merging twice does not chain the dispatcher to itself', () => {
+    const repo = newRepo();
+    writeFiles(repo, { [PRE_COMMIT_HOOK_PATH]: SHIPSAFE_HOOK });
+
+    init({ repoRoot: repo, mergePreCommit: true, detect: noHarnesses });
+    const afterFirst = fs.readFileSync(path.join(repo, PRE_COMMIT_HOOK_PATH), 'utf8');
+    const second = init({ repoRoot: repo, mergePreCommit: true, detect: noHarnesses });
+
+    expect(fs.readFileSync(path.join(repo, PRE_COMMIT_HOOK_PATH), 'utf8')).toBe(afterFirst);
+    expect(fs.readFileSync(path.join(repo, CHAINED_HOOK_PATH), 'utf8')).toBe(SHIPSAFE_HOOK);
+    expect(second.output).toMatch(/already chained; both gates run/);
+  });
+
+  it('merging into an empty slot just installs the hook', () => {
+    const repo = newRepo();
+    const result = init({ repoRoot: repo, mergePreCommit: true, detect: noHarnesses });
+
+    const body = fs.readFileSync(path.join(repo, PRE_COMMIT_HOOK_PATH), 'utf8');
+    expect(body).not.toContain(GAUNTLET_CHAIN_MARKER);
+    expect(body).toContain('review --stage=pre-commit');
+    expect(fs.existsSync(path.join(repo, CHAINED_HOOK_PATH))).toBe(false);
+    expect(result.output).toMatch(/create/);
   });
 });

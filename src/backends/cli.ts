@@ -58,10 +58,43 @@ export interface CliReviewerOptions {
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const DEFAULT_KILL_GRACE_MS = 2_000;
 
+/**
+ * Set in every backend's environment. It means: *a Gauntlet review is already
+ * running above you.*
+ *
+ * Without it, `gauntlet init` and the `cli` backend combine into a loop that
+ * costs money. `init` writes a Claude Code Stop hook into the repository; the
+ * `cli` backend then runs Claude Code **in that same repository**, so when the
+ * agent finishes its turn the host fires that Stop hook, which starts a second
+ * full review, which writes `.gauntlet/last-report.json` — and the outer run's
+ * mutation detector then reports its own nested run as the backend editing the
+ * worktree. Measured 2026-08-26: two ~70s agent invocations, and every commit
+ * blocked as `inconclusive`. Claude Code's own `stop_hook_active` does not
+ * help; that guards the host against re-entering its hook, not us against
+ * re-entering ourselves.
+ */
+export const REENTRANCY_ENV = 'GAUNTLET_ACTIVE';
+
+/**
+ * Never counted as a worktree mutation.
+ *
+ * `.gauntlet/last-report.json` is Gauntlet's own output. Whatever writes it —
+ * this run, or a nested one — it is never evidence that the reviewed agent
+ * touched the user's source, which is the only thing mutation detection is
+ * trying to establish.
+ *
+ * Deliberately NOT `.gauntlet/**`. `.gauntlet/memory.jsonl` is the verdict
+ * memory, and an agent appending a dismissal to it mid-review is exactly the
+ * laundering this project refuses to allow. That has to stay visible.
+ */
+export const NEVER_A_MUTATION: readonly string[] = ['.gauntlet/last-report.json'];
+
 interface ResolvedInvocation {
   argv: readonly string[];
   promptVia: PromptTransport;
   envAllowlist: readonly string[];
+  /** Files this provider's own CLI is known to scribble in the repository. */
+  mutationIgnore: readonly string[];
   presetName: string;
   presetWarning: string | null;
 }
@@ -84,6 +117,16 @@ export class CliReviewer implements RepairableReviewer {
   /** The exact argv this reviewer will run. Exposed for `doctor` and for tests. */
   get argv(): readonly string[] {
     return this.invocation.argv;
+  }
+
+  /**
+   * Every path this run refuses to call a worktree mutation: Gauntlet's own
+   * output, whatever the provider's CLI is known to scribble, and whatever the
+   * user configured. Exposed because "which of these three layers dropped my
+   * file" is otherwise unanswerable from outside.
+   */
+  get mutationIgnore(): readonly string[] {
+    return [...NEVER_A_MUTATION, ...this.invocation.mutationIgnore, ...(this.options.mutationIgnore ?? [])];
   }
 
   async review(request: ReviewRequest, policy: StagePolicy): Promise<RawOutput> {
@@ -111,11 +154,16 @@ export class CliReviewer implements RepairableReviewer {
     const result = await runProcess({
       argv,
       cwd,
-      env: buildEnv(this.options.env ?? process.env, [
-        ...BASE_ENV_ALLOWLIST,
-        ...this.invocation.envAllowlist,
-        ...(this.options.envAllowlist ?? []),
-      ]),
+      env: {
+        ...buildEnv(this.options.env ?? process.env, [
+          ...BASE_ENV_ALLOWLIST,
+          ...this.invocation.envAllowlist,
+          ...(this.options.envAllowlist ?? []),
+        ]),
+        // Added after the allowlist, not through it: this is a fact about the
+        // call we are making, not a variable inherited from the parent.
+        [REENTRANCY_ENV]: '1',
+      },
       stdin: this.invocation.promptVia === 'stdin' ? prompt : null,
       timeoutMs: policy.timeoutMs,
       killGraceMs: this.options.killGraceMs ?? DEFAULT_KILL_GRACE_MS,
@@ -124,7 +172,7 @@ export class CliReviewer implements RepairableReviewer {
     });
 
     const after = snapshotWorktree(cwd);
-    const mutatedFiles = diffSnapshots(before, after, this.options.mutationIgnore ?? []);
+    const mutatedFiles = diffSnapshots(before, after, this.mutationIgnore);
 
     const output: RawOutput = {
       backend: this.name,
@@ -154,6 +202,9 @@ function resolveInvocation(options: CliReviewerOptions): ResolvedInvocation {
       argv: [...options.command],
       promptVia: options.promptVia ?? 'stdin',
       envAllowlist: [],
+      // A custom argv is a binary we know nothing about, so we assume it
+      // scribbles nothing and report everything it touches.
+      mutationIgnore: [],
       presetName: 'custom',
       presetWarning: null,
     };
@@ -174,6 +225,7 @@ function resolveInvocation(options: CliReviewerOptions): ResolvedInvocation {
     argv,
     promptVia: options.promptVia ?? preset.promptVia,
     envAllowlist: preset.envAllowlist,
+    mutationIgnore: preset.mutationIgnore ?? [],
     presetName: preset.name,
     presetWarning: preset.verified
       ? null

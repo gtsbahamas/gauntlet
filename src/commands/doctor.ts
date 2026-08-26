@@ -27,7 +27,7 @@ import {
 import { telemetryDecision, type TelemetryEnv } from '../core/signal.js';
 import { CLAUDE_SETTINGS_PATH } from './init.js';
 import { CONFIG_FILE, GAUNTLET_DIR } from './review.js';
-import { PRE_COMMIT_HOOK_PATH } from '../triggers/precommit.js';
+import { CHAINED_HOOK_PATH, identifyPreCommitHook, PRE_COMMIT_HOOK_PATH } from '../triggers/precommit.js';
 import { BRANCH_WORKFLOW_PATH } from '../triggers/branch.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'unknown';
@@ -289,7 +289,7 @@ function checkHooks(repoRoot: string): Check[] {
     checks.push({ name: 'pre-commit hook', status: 'warn', detail: 'not installed; run `gauntlet init`' });
   } else {
     const body = safeRead(hook);
-    const isOurs = body !== null && body.includes('gauntlet');
+    const identity = identifyPreCommitHook(body);
     let executable = false;
     try {
       fs.accessSync(hook, fs.constants.X_OK);
@@ -297,15 +297,61 @@ function checkHooks(repoRoot: string): Check[] {
     } catch {
       /* not executable */
     }
-    checks.push({
-      name: 'pre-commit hook',
-      status: isOurs && executable ? 'ok' : 'warn',
-      detail: !isOurs
-        ? 'a pre-commit hook exists but does not mention gauntlet; it was not installed by us and was left alone'
-        : executable
-          ? 'installed and executable'
-          : 'installed but NOT executable, so git will silently skip it (chmod +x)',
-    });
+
+    // Not executable is the quietest failure in this whole file: git skips it
+    // without a word, so the gate is uninstalled and the repo still looks wired.
+    // It outranks every other thing we might say about this hook.
+    if (!executable && identity.kind !== 'unknown') {
+      checks.push({
+        name: 'pre-commit hook',
+        status: 'warn',
+        detail: 'installed but NOT executable, so git will silently skip it (chmod +x)',
+      });
+    } else {
+      switch (identity.kind) {
+        case 'gauntlet':
+          checks.push({ name: 'pre-commit hook', status: 'ok', detail: 'installed and executable' });
+          break;
+        case 'chained': {
+          const landing = path.join(repoRoot, CHAINED_HOOK_PATH);
+          const chainedPresent = fs.existsSync(landing);
+          let chainedExecutable = false;
+          try {
+            fs.accessSync(landing, fs.constants.X_OK);
+            chainedExecutable = true;
+          } catch {
+            /* handled below */
+          }
+          checks.push({
+            name: 'pre-commit hook',
+            status: chainedPresent && chainedExecutable ? 'ok' : 'warn',
+            detail: !chainedPresent
+              ? `chained dispatcher installed, but ${CHAINED_HOOK_PATH} is gone — only gauntlet runs now`
+              : chainedExecutable
+                ? `chained: ${CHAINED_HOOK_PATH} runs first, then gauntlet`
+                : `chained, but ${CHAINED_HOOK_PATH} is not executable so it is skipped (chmod +x)`,
+          });
+          break;
+        }
+        case 'known':
+          checks.push({
+            name: 'pre-commit hook',
+            status: 'warn',
+            detail:
+              `${identity.hook.label} owns this hook, not gauntlet. It ${identity.hook.does}. ` +
+              'Run both with `gauntlet init --merge-precommit`.',
+          });
+          break;
+        default:
+          checks.push({
+            name: 'pre-commit hook',
+            status: 'warn',
+            detail:
+              'a pre-commit hook exists that gauntlet did not install and does not recognise; it was left alone. ' +
+              'Run both with `gauntlet init --merge-precommit`.',
+          });
+      }
+    }
   }
 
   checks.push({

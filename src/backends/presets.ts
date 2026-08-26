@@ -19,6 +19,16 @@ export interface CliPreset {
   readonly promptVia: PromptTransport;
   /** Extra environment variables this provider needs to authenticate. */
   readonly envAllowlist: readonly string[];
+  /**
+   * Files this CLI writes into the repository as its own bookkeeping.
+   *
+   * They are not edits to the user's source, so counting them as worktree
+   * mutations turns every review inconclusive for a reason the user cannot act
+   * on. Kept narrow and per-file: `.claude/settings.json` is deliberately NOT
+   * here, because an agent editing the config that runs its own reviewer is
+   * precisely the thing mutation detection exists to catch.
+   */
+  readonly mutationIgnore?: readonly string[];
   readonly verified: boolean;
   readonly notes: string;
 }
@@ -56,6 +66,10 @@ export const CLI_PRESETS: Record<string, CliPreset> = {
     ],
     promptVia: 'stdin',
     envAllowlist: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'AWS_REGION', 'AWS_PROFILE'],
+    // Claude Code keeps a compaction counter in the project it runs in. Observed
+    // 2026-08-26: it appears on every invocation and was being reported as the
+    // agent having edited the worktree.
+    mutationIgnore: ['.claude/compact_count'],
     verified: true,
     notes: 'flags read from `claude --help`, 2026-08-26',
   },

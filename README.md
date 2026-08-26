@@ -61,7 +61,7 @@ From a clone instead:
 
 ```bash
 npm install
-npm test              # 418 tests
+npm test              # 438 tests
 npm run typecheck
 npm run build
 npm run prove:silence # 0 outbound calls with telemetry off, and the control proves the probe works
@@ -102,7 +102,7 @@ gauntlet review --stage=<stop-hook|pre-commit|branch|project> [options]
 gauntlet review --format=<terminal|json|github>
 gauntlet dismiss <finding-id> --reason "<why>" [--scope=…] [--expires=…]
 gauntlet stop-hook            reads a Stop-hook payload on stdin
-gauntlet init [--force] [--dry-run] [--backend=<name>]
+gauntlet init [--force] [--dry-run] [--merge-precommit] [--backend=<name>]
 gauntlet doctor [--repo=<path>]
 gauntlet telemetry <on|off|status>
 ```
@@ -438,6 +438,41 @@ distinctive, and asserts that none of them appear anywhere in the bytes sent.
   what you sent" is `cat`, not trust.
 - It cannot bite: a 2-second timeout, every failure swallowed, and a test that a
   dead endpoint changes neither the exit code nor a single verdict.
+
+## Sharing the pre-commit slot
+
+`.git/hooks/pre-commit` is one slot, and more than one tool wants it. Gauntlet
+will not take a hook it did not write — but "exists, left unchanged" is a
+useless thing to be told, so it names what it found and what to do:
+
+```
+exists    .git/hooks/pre-commit — shipsafe-mcp (Seatrial Sentinel)  (left unchanged)
+
+shipsafe-mcp (Seatrial Sentinel) already owns .git/hooks/pre-commit. It scans
+staged source files with Sentinel and blocks on critical-or-above.
+
+These two do not do the same job, and neither replaces the other:
+  shipsafe-mcp (Seatrial Sentinel)   one checkpoint  — the staged diff, at commit time
+  gauntlet                           four checkpoints — agent turn, commit, branch, project
+
+The disagreement worth knowing about: shipsafe-mcp lets a commit through when its
+own scan cannot run, and gauntlet refuses one.
+```
+
+To run both:
+
+```bash
+gauntlet init --merge-precommit
+```
+
+The existing hook moves to `.git/hooks/pre-commit.local` and a dispatcher takes
+its place. **The incumbent runs first** — it is the cheap gate, and paying an
+agent to learn what a static scan already knew is a bad trade on every commit.
+If it blocks, Gauntlet never runs. Undo the whole thing with
+`mv .git/hooks/pre-commit.local .git/hooks/pre-commit`.
+
+`GAUNTLET_SKIP=1` skips Gauntlet only; the chained hook still runs. Gauntlet's
+bypass is not a master switch for somebody else's gate.
 
 ## Trust boundaries (stated plainly)
 

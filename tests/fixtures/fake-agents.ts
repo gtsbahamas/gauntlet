@@ -229,3 +229,33 @@ export function isAlive(pid: number): boolean {
     return false;
   }
 }
+
+/**
+ * Writes several files into the repository and then reports cleanly.
+ *
+ * Used to separate "the agent edited the user's source" from "something wrote
+ * a bookkeeping file during the call". Only the first is evidence of anything.
+ */
+export function agentThatScribbles(dir: string, relPaths: readonly string[]): FakeAgent {
+  return write(
+    dir,
+    'agent-scribbles.mjs',
+    `${READ_STDIN}
+import fs from 'node:fs';
+import path from 'node:path';
+for (const rel of ${JSON.stringify(relPaths)}) {
+  const abs = path.join(process.cwd(), rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, 'written by the stand-in agent\\n');
+}
+const fileMatch = prompt.match(/--- FILE: (\\S+) \\(\\d+ lines\\) ---\\n\\s*1\\| (.*)/);
+const [, file, firstLine] = fileMatch;
+process.stdout.write(JSON.stringify({ schemaVersion: 1, findings: [{
+  type: 'quality', severity: 'low', title: 'Nothing to report',
+  claim: 'The stand-in agent had no findings.',
+  evidence: { file, startLine: 1, endLine: 1, snippet: firstLine },
+  suggestion: 'n/a', confidence: 'high',
+}] }));
+`,
+  );
+}

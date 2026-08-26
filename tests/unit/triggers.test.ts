@@ -11,7 +11,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_SKIP_ENV, preCommitScript, PRE_COMMIT_HOOK_PATH } from '../../src/triggers/precommit.js';
+import {
+  chainedPreCommitScript,
+  preCommitScript,
+  CHAINED_HOOK_PATH,
+  DEFAULT_SKIP_ENV,
+  PRE_COMMIT_HOOK_PATH,
+} from '../../src/triggers/precommit.js';
 import {
   annotationLevel,
   branchWorkflow,
@@ -98,9 +104,11 @@ describe('pre-commit hook script', () => {
   it('is POSIX sh, not bash', () => {
     const script = preCommitScript();
     expect(script.startsWith('#!/bin/sh\n')).toBe(true);
-    // Constructs that dash does not have.
+    // Constructs that dash does not have. `local` is matched as a STATEMENT,
+    // not as a substring: the chained dispatcher legitimately names the file
+    // `.git/hooks/pre-commit.local`, and a filename is not a bash builtin.
     expect(script).not.toMatch(/\[\[/);
-    expect(script).not.toMatch(/\blocal\s/);
+    expect(script).not.toMatch(/^\s*local\s/m);
   });
 
   it('fails closed when gauntlet cannot be found, and prints the bypass', () => {
@@ -310,5 +318,125 @@ describe('workflows', () => {
   it('writes workflows where GitHub looks for them', () => {
     expect(BRANCH_WORKFLOW_PATH.startsWith('.github/workflows/')).toBe(true);
     expect(PROJECT_WORKFLOW_PATH.startsWith('.github/workflows/')).toBe(true);
+  });
+});
+
+/**
+ * The chained hook, run the way git runs it. Everything above tests generated
+ * text; this tests behaviour, because "runs both gates in the right order" is a
+ * claim about a running shell script and nothing else can prove it.
+ */
+describe('chained pre-commit hook', () => {
+  /** Install a dispatcher plus a stub incumbent and run it as git would. */
+  function runChain(
+    repo: string,
+    incumbentBody: string,
+    env: Record<string, string> = {},
+  ): { code: number; err: string; ran: string[] } {
+    const hookPath = path.join(repo, PRE_COMMIT_HOOK_PATH);
+    const chainedPath = path.join(repo, CHAINED_HOOK_PATH);
+    fs.mkdirSync(path.dirname(hookPath), { recursive: true });
+    fs.writeFileSync(chainedPath, incumbentBody, { mode: 0o755 });
+    fs.chmodSync(chainedPath, 0o755);
+    fs.writeFileSync(hookPath, chainedPreCommitScript({ incumbent: 'shipsafe-mcp' }), { mode: 0o755 });
+    fs.chmodSync(hookPath, 0o755);
+
+    const errFile = path.join(repo, 'chain-stderr.txt');
+    const orderFile = path.join(repo, 'order.txt');
+    let code = 0;
+    try {
+      execFileSync('sh', [hookPath], {
+        cwd: repo,
+        encoding: 'utf8',
+        env: { PATH: '/usr/bin:/bin', HOME: repo, ORDER_FILE: orderFile, ...env },
+        stdio: ['ignore', 'pipe', fs.openSync(errFile, 'w')],
+      });
+    } catch (err) {
+      code = (err as { status?: number }).status ?? -1;
+    }
+    const ran = fs.existsSync(orderFile)
+      ? fs.readFileSync(orderFile, 'utf8').trim().split('\n').filter(Boolean)
+      : [];
+    return { code, err: fs.readFileSync(errFile, 'utf8'), ran };
+  }
+
+  function stagedRepo(): string {
+    const repo = makeRepo({ 'a.ts': 'export const a = 1;\n' });
+    initGitRepo(repo);
+    commitAll(repo, 'initial');
+    writeFiles(repo, { 'a.ts': 'export const a = 2;\n' });
+    execFileSync('git', ['-C', repo, 'add', 'a.ts']);
+    return repo;
+  }
+
+  const PASSING = '#!/bin/sh\necho incumbent >> "$ORDER_FILE"\nexit 0\n';
+  const BLOCKING = '#!/bin/sh\necho incumbent >> "$ORDER_FILE"\necho "[shipsafe] blocked" >&2\nexit 1\n';
+
+  it('runs the incumbent FIRST, then gauntlet', () => {
+    const repo = stagedRepo();
+    // gauntlet is not on PATH, so its stage fails closed at exit 1 — which is
+    // exactly the evidence that control reached it after the incumbent passed.
+    const { code, err, ran } = runChain(repo, PASSING);
+
+    expect(ran).toEqual(['incumbent']);
+    expect(err).toContain('not found');
+    expect(code).toBe(1);
+  });
+
+  it('stops at the incumbent when it blocks, rather than paying for a second opinion', () => {
+    const repo = stagedRepo();
+    const { code, err, ran } = runChain(repo, BLOCKING);
+
+    expect(ran).toEqual(['incumbent']);
+    expect(code).toBe(1);
+    expect(err).toContain('blocked this commit');
+    expect(err).toContain('gauntlet did not run');
+    // The expensive gate was never reached: no "not found" from gauntlet.
+    expect(err).not.toContain('fails closed');
+  });
+
+  it('skipping gauntlet does not skip the incumbent', () => {
+    const repo = stagedRepo();
+    const { code, ran } = runChain(repo, PASSING, { [DEFAULT_SKIP_ENV]: '1' });
+
+    // GAUNTLET_SKIP is gauntlet's bypass, not a master switch for the repo's
+    // other gates. Letting it silence somebody else's hook would be a bypass
+    // the user never asked for.
+    expect(ran).toEqual(['incumbent']);
+    expect(code).toBe(0);
+  });
+
+  it('says so loudly when the chained half is present but not executable', () => {
+    const repo = stagedRepo();
+    const hookPath = path.join(repo, PRE_COMMIT_HOOK_PATH);
+    const chainedPath = path.join(repo, CHAINED_HOOK_PATH);
+    fs.mkdirSync(path.dirname(hookPath), { recursive: true });
+    fs.writeFileSync(chainedPath, PASSING, { mode: 0o644 });
+    fs.chmodSync(chainedPath, 0o644);
+    fs.writeFileSync(hookPath, chainedPreCommitScript({ incumbent: 'shipsafe-mcp' }), { mode: 0o755 });
+    fs.chmodSync(hookPath, 0o755);
+
+    const errFile = path.join(repo, 'chain-stderr.txt');
+    try {
+      execFileSync('sh', [hookPath], {
+        cwd: repo,
+        env: { PATH: '/usr/bin:/bin', HOME: repo },
+        stdio: ['ignore', 'pipe', fs.openSync(errFile, 'w')],
+      });
+    } catch {
+      /* gauntlet is absent, so it fails closed; the message is what matters */
+    }
+    const err = fs.readFileSync(errFile, 'utf8');
+    expect(err).toContain('not executable');
+  });
+
+  it('is still POSIX sh', () => {
+    const script = chainedPreCommitScript();
+    expect(script.startsWith('#!/bin/sh\n')).toBe(true);
+    expect(script).not.toMatch(/\[\[/);
+    expect(script).not.toMatch(/^\s*local\s/m);
+    // It does name a file called pre-commit.local, which is the reason the
+    // check above is anchored rather than a bare word match.
+    expect(script).toContain('pre-commit.local');
   });
 });

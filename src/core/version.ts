@@ -6,4 +6,4 @@
  * version was on the day someone wrote that line. A test asserts this constant
  * and `package.json` agree, so the drift cannot come back quietly.
  */
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';

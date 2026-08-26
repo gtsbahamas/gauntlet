@@ -42,7 +42,7 @@ Usage:
   gauntlet review --stage=<stop-hook|pre-commit|branch|project> [options]
   gauntlet dismiss <finding-id> --reason "<why>" [options]
   gauntlet stop-hook [--repo=<path>]
-  gauntlet init [--force] [--dry-run] [--backend=<name>]
+  gauntlet init [--force] [--dry-run] [--merge-precommit] [--backend=<name>]
   gauntlet doctor [--repo=<path>]
   gauntlet telemetry <on|off|status>
   gauntlet --help | --version
@@ -76,6 +76,14 @@ Dismiss options:
   --rule=<id>              required for --scope=rule
   --occurrence=<id>        required for --scope=occurrence
   --expires=<iso8601>      the verdict stops applying after this time
+
+Init options:
+  --force                  replace files that already exist
+  --dry-run                print the plan, write nothing
+  --merge-precommit        keep an existing pre-commit hook and run it BEFORE
+                           gauntlet's, instead of declining the slot. The old
+                           hook moves to .git/hooks/pre-commit.local; undo by
+                           moving it back.
 
 Telemetry:
   Off by default. Nothing is sent, no identifier is created, no file is written
@@ -428,6 +436,7 @@ export async function runCli(
           repoRoot: path.resolve(cwd, stringFlag(args, 'repo') ?? '.'),
           force: args.flags.get('force') !== undefined,
           dryRun: args.flags.get('dry-run') !== undefined,
+          mergePreCommit: args.flags.get('merge-precommit') !== undefined,
           ...(stringFlag(args, 'backend') !== undefined ? { backend: stringFlag(args, 'backend')! } : {}),
         });
         return { exitCode: 0, stdout: result.output, stderr: '' };

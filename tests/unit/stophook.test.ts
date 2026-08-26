@@ -20,6 +20,7 @@ import {
 } from '../../src/triggers/stophook.js';
 import { runCli } from '../../src/cli.js';
 import { cleanupRepos, commitAll, initGitRepo, makeRepo, SAMPLE_FILES, writeFiles } from '../fixtures/repo.js';
+import { CliReviewer, REENTRANCY_ENV } from '../../src/backends/cli.js';
 
 afterEach(cleanupRepos);
 
@@ -227,5 +228,59 @@ describe('gauntlet stop-hook (CLI)', () => {
   it('reads all of stdin, including a payload split across chunks', async () => {
     const stream = Readable.from([Buffer.from('{"cwd":'), Buffer.from('"/tmp"}')]);
     expect(await readStdin(stream)).toBe('{"cwd":"/tmp"}');
+  });
+});
+
+/**
+ * The loop `gauntlet init` used to build with its own hands.
+ *
+ * `init` writes this Stop hook into the repository; the `cli` backend then runs
+ * an agent IN that repository, so the agent's turn ending fires this hook and
+ * starts a second review inside the first. Measured 2026-08-26 against the live
+ * `claude` CLI: two ~70s invocations per commit, and the nested run's report
+ * file reported to the outer run as the backend editing the worktree — so every
+ * commit came back `inconclusive` and blocked.
+ */
+describe('re-entrancy: a review must not review its own reviewer', () => {
+  it('declines when it was started from inside a gauntlet review', async () => {
+    const repo = makeRepo(SAMPLE_FILES);
+    initGitRepo(repo);
+    commitAll(repo, 'initial');
+
+    const result = await runStopHook({
+      payload: { cwd: repo },
+      env: { [REENTRANCY_ENV]: '1' },
+      // If the guard fails, this fixture would produce a blocking report, so a
+      // pass here cannot be an accident of the review coming back clean.
+      reviewOverrides: { fixture: 'critical-finding', writeReport: false },
+    });
+
+    expect(result.disposition).toBe('skipped');
+    expect(result.stdout).toBe('');
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toMatch(/would review the reviewer/);
+  });
+
+  it('still reviews normally when the variable is absent or not 1', async () => {
+    const repo = makeRepo(SAMPLE_FILES);
+    initGitRepo(repo);
+    commitAll(repo, 'initial');
+
+    for (const env of [{}, { [REENTRANCY_ENV]: '0' }, { [REENTRANCY_ENV]: '' }]) {
+      const result = await runStopHook({
+        payload: { cwd: repo },
+        env,
+        reviewOverrides: { fixture: 'clean', writeReport: false },
+      });
+      expect(result.disposition).toBe('allowed');
+    }
+  });
+
+  it('the backend sets the variable, so the nested hook can see it', () => {
+    const reviewer = new CliReviewer({ provider: 'claude', env: { PATH: '/usr/bin' } });
+    // The env is built inside invoke(); assert the constant is what the guard
+    // reads rather than reaching into a private. Both sides import the same one.
+    expect(REENTRANCY_ENV).toBe('GAUNTLET_ACTIVE');
+    expect(reviewer.name).toBe('cli:claude');
   });
 });

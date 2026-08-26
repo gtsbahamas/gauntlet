@@ -26,6 +26,7 @@ import {
   agentThatNeedsRepair,
   agentThatObeysInjection,
   agentThatReports,
+  agentThatScribbles,
   isAlive,
 } from '../fixtures/fake-agents.js';
 import { cleanupRepos, commitAll, initGitRepo, makeRepo, SAMPLE_FILES } from '../fixtures/repo.js';
@@ -425,5 +426,86 @@ describe('wiring through gauntlet.json', () => {
     return expect(
       review({ repoRoot: repo, stage: 'pre-commit', explicitFiles: FILES, writeReport: false }),
     ).rejects.toThrow(/gauntlet.json is invalid/);
+  });
+});
+
+/**
+ * Gauntlet's own output must never be evidence that the agent edited the repo.
+ *
+ * Measured 2026-08-26 against the live `claude` CLI: `gauntlet init` installs a
+ * Stop hook, the `cli` backend runs Claude Code in that same repository, the
+ * agent's turn fires the hook, a nested review runs and writes
+ * `.gauntlet/last-report.json` — and the outer run reported its own nested run
+ * as the backend having edited the worktree. Every commit came back
+ * `inconclusive` and was blocked, in the exact configuration the README
+ * recommends.
+ */
+describe('what does not count as the agent editing the worktree', () => {
+  it("ignores gauntlet's own report file", async () => {
+    const repo = gitRepo();
+    const agent = agentThatScribbles(path.join(repo, '.agents'), ['.gauntlet/last-report.json']);
+    const policy = policyWith();
+
+    const report = await runReview({
+      request: requestFor(repo, policy),
+      reviewer: new CliReviewer({ command: agent.command, mutationIgnore: ['.agents/**'] }),
+      policy,
+    });
+
+    expect(report.reviewOutcome).not.toBe('inconclusive');
+    expect(report.errors.join(' ')).not.toMatch(/modified/);
+  });
+
+  it('still reports a real source edit', async () => {
+    const repo = gitRepo();
+    const agent = agentThatScribbles(path.join(repo, '.agents'), [
+      '.gauntlet/last-report.json',
+      'src/user.ts',
+    ]);
+    const policy = policyWith();
+
+    const report = await runReview({
+      request: requestFor(repo, policy),
+      reviewer: new CliReviewer({ command: agent.command, mutationIgnore: ['.agents/**'] }),
+      policy,
+    });
+
+    expect(report.reviewOutcome).toBe('inconclusive');
+    expect(report.errors.join(' ')).toMatch(/src\/user\.ts/);
+    // The ignored file is not named as a reason, even in the same run.
+    expect(report.errors.join(' ')).not.toMatch(/last-report\.json/);
+  });
+
+  it('still reports the verdict memory, which is NOT blanket-ignored', async () => {
+    const repo = gitRepo();
+    // An agent appending its own dismissal is the laundering this project
+    // exists to refuse, so `.gauntlet/**` must never be ignored wholesale.
+    const agent = agentThatScribbles(path.join(repo, '.agents'), ['.gauntlet/memory.jsonl']);
+    const policy = policyWith();
+
+    const report = await runReview({
+      request: requestFor(repo, policy),
+      reviewer: new CliReviewer({ command: agent.command, mutationIgnore: ['.agents/**'] }),
+      policy,
+    });
+
+    expect(report.reviewOutcome).toBe('inconclusive');
+    expect(report.errors.join(' ')).toMatch(/memory\.jsonl/);
+  });
+
+  it("carries the provider's own scratch files, and a custom argv carries none", () => {
+    // Claude Code writes a compaction counter into whatever project it runs in.
+    expect(CLI_PRESETS['claude']?.mutationIgnore).toContain('.claude/compact_count');
+
+    const claude = new CliReviewer({ provider: 'claude' });
+    expect(claude.mutationIgnore).toContain('.gauntlet/last-report.json');
+    expect(claude.mutationIgnore).toContain('.claude/compact_count');
+    // But not the file that configures its own reviewer: an agent editing that
+    // is exactly what mutation detection is for.
+    expect(claude.mutationIgnore).not.toContain('.claude/settings.json');
+
+    // A binary we know nothing about gets no benefit of the doubt beyond ours.
+    const custom = new CliReviewer({ command: ['/bin/echo'] });
+    expect(custom.mutationIgnore).toEqual(['.gauntlet/last-report.json']);
   });
 });

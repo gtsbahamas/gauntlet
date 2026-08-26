@@ -27,6 +27,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { review, type ReviewOptions } from '../commands/review.js';
 import type { Report } from '../core/schema.js';
+import { REENTRANCY_ENV } from '../backends/cli.js';
 
 /** The subset of the host payload this adapter reads. Extra keys are ignored. */
 export interface StopHookPayload {
@@ -144,6 +145,30 @@ export interface StopHookOptions {
 
 export async function runStopHook(opts: StopHookOptions): Promise<StopHookResult> {
   const { payload } = opts;
+
+  // The OTHER loop guard, and the one nobody thinks of until it bites.
+  //
+  // `gauntlet init` installs this hook into the repository. The `cli` backend
+  // then runs an agent **in that same repository**, so the agent finishing its
+  // turn fires this hook, which starts a second full review inside the first
+  // one. Measured 2026-08-26: two ~70s agent invocations per commit, and the
+  // nested run's report file reported to the outer run as the backend having
+  // edited the worktree — every commit blocked as `inconclusive`.
+  //
+  // `stop_hook_active` below does not catch this. That flag is the host telling
+  // us it is replaying a turn its own hook blocked; it says nothing about
+  // Gauntlet already running further up the process tree. This does.
+  const env = opts.env ?? process.env;
+  if (env[REENTRANCY_ENV] === '1') {
+    return {
+      stdout: '',
+      stderr:
+        `gauntlet: ${REENTRANCY_ENV}=1 — this agent was started by a gauntlet review, so reviewing ` +
+        'it again would review the reviewer. Allowing the turn to end.',
+      exitCode: 0,
+      disposition: 'skipped',
+    };
+  }
 
   // Loop guard, and the single most important line in this file. Both hosts set
   // this when they are replaying a turn a hook already blocked. Blocking again
