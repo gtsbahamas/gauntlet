@@ -7,12 +7,13 @@ decided.
 
 MIT. Node 20+. Near-zero dependencies.
 
-> **Status: it reviews real code with a real agent.** The pipeline and the BYO
-> agent-CLI backend are built and tested; verified end to end against the live
-> `claude` CLI. The Assay backend, the trigger adapters (pre-commit hook, CI
-> workflow, stop-hook config), and `init`/`doctor` are not built yet — they exit
-> 3 and say so. See [`docs/implementation-plan.md`](docs/implementation-plan.md)
-> for exactly what is and is not done.
+> **Status: it reviews real code with a real agent, at all four checkpoints.**
+> The pipeline, the BYO agent-CLI backend, the Assay backend (local binary and
+> hosted transport), the four trigger adapters (stop-hook config, pre-commit
+> hook, CI workflow, project audit) and `init`/`doctor` are built and tested.
+> Verified end to end against the live `claude` CLI and the live hosted Assay
+> API. See [`docs/implementation-plan.md`](docs/implementation-plan.md) for what
+> was measured rather than assumed.
 
 ## Why
 
@@ -29,7 +30,7 @@ fixes — and a read-only tool is what a governed environment can actually appro
 
 ```bash
 npm install
-npm test              # 252 tests
+npm test              # 386 tests
 npm run typecheck
 npm run build
 
