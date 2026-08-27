@@ -494,13 +494,58 @@ export function isDirectInvocation(
   }
 }
 
+/**
+ * Flush one string to a stream and resolve when the OS has it.
+ *
+ * `stream.write(data, cb)` fires `cb` once the chunk has actually been handed
+ * over, which for a pipe means after however many drain cycles the payload
+ * needs. Errors resolve rather than reject: a consumer that closed early
+ * (`gauntlet review --json | head`) produces EPIPE, and a reviewer that crashes
+ * because its reader went away is worse than one whose last line was not read.
+ * The exit code still carries the verdict either way.
+ */
+function writeFlushed(stream: NodeJS.WriteStream, data: string): Promise<void> {
+  return new Promise((resolve) => {
+    stream.once('error', () => resolve());
+    stream.write(data, () => resolve());
+  });
+}
+
+/**
+ * Write the result, then exit — in that order, and not before the write lands.
+ *
+ * `process.stdout.write` to a PIPE is asynchronous, and `process.exit` does not
+ * flush what is still queued. Past one pipe buffer (65536 bytes on macOS) the
+ * remainder is discarded and the process still exits with the review's own
+ * code, so `gauntlet review --format=json | jq` receives a truncated report
+ * alongside a success status. That is the exact false-clean this tool exists to
+ * prevent, arriving through its own front door.
+ *
+ * Observed 2026-08-27 on a real sweep: a 28-finding project report cut at
+ * exactly 65536 bytes, exit 0. It had never shown up in manual use because
+ * stdout to a TTY is synchronous — only piped callers, which is every CI and
+ * programmatic one, were ever affected.
+ *
+ * Exported so the streams can be doubled in a test. The old form was inside a
+ * `c8 ignore` block and had no test at all, which is how it shipped.
+ */
+export async function emitResult(
+  result: { exitCode: number; stdout: string; stderr: string },
+  stdout: NodeJS.WriteStream = process.stdout,
+  stderr: NodeJS.WriteStream = process.stderr,
+): Promise<number> {
+  await Promise.all([
+    result.stdout === '' ? Promise.resolve() : writeFlushed(stdout, `${result.stdout}\n`),
+    result.stderr === '' ? Promise.resolve() : writeFlushed(stderr, `${result.stderr}\n`),
+  ]);
+  return result.exitCode;
+}
+
 /* c8 ignore start - process wiring, exercised by the binary not by unit tests */
 const invokedDirectly = isDirectInvocation(process.argv[1], fileURLToPath(import.meta.url));
 
 if (invokedDirectly) {
   const result = await runCli(process.argv.slice(2));
-  if (result.stdout !== '') process.stdout.write(`${result.stdout}\n`);
-  if (result.stderr !== '') process.stderr.write(`${result.stderr}\n`);
-  process.exit(result.exitCode);
+  process.exit(await emitResult(result));
 }
 /* c8 ignore stop */

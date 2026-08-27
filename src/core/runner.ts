@@ -99,9 +99,38 @@ export async function runReview(opts: RunOptions): Promise<Report> {
   // 0 — nothing to review is not a reason to start an agent. Every trigger hits
   // this: a commit that stages only ignored files, a turn that touched nothing
   // reviewable. Spawning a backend to look at an empty bundle burns the stage's
-  // whole timeout to reach the same answer. Empty scope is genuinely clean —
-  // and it says so in a warning rather than silently looking like a real pass.
+  // whole timeout to reach the same answer.
+  //
+  // But "empty" has two causes and only one of them is clean:
+  //
+  //   - Nothing was ASKED FOR. An empty diff, a commit of ignored files. The
+  //     reviewer had no question to answer, and passing is correct.
+  //   - What was asked for DID NOT RESOLVE. Files named with --file that do not
+  //     exist, a glob quoted so the shell never expanded it, a directory since
+  //     renamed, an ignore list that ate the whole repository. Here the reviewer
+  //     WAS asked to look at something specific and found nothing there.
+  //
+  // Conflating them is a false clean of the exact kind this tool exists to
+  // stop. Measured 2026-08-27: `--file 'src/**/*.py'` quoted, so unexpanded,
+  // returned clean / pass / exit 0 at the pre-commit stage — a gate that waves
+  // through every commit, silently, for as long as the typo survives. The prove
+  // backend already refuses this (zero affordances is inconclusive, never
+  // clean); the code path did not.
   if (opts.request.bundle.files.length === 0) {
+    const asked = opts.request.changedFiles.length;
+    const unresolved =
+      (opts.request.scope.kind === 'explicit' && asked > 0) ||
+      opts.request.scope.kind === 'repository';
+
+    if (unresolved) {
+      errors.push(
+        opts.request.scope.kind === 'explicit'
+          ? `the ${asked} file(s) named did not resolve to anything reviewable: ${opts.request.changedFiles.slice(0, 5).join(', ')}${asked > 5 ? `, +${asked - 5} more` : ''}. A review of nothing is not a clean review.`
+          : 'the repository scope resolved to zero reviewable files — check the ignore list. A review of nothing is not a clean review.',
+      );
+      return finish([], 0, 0, true);
+    }
+
     warnings.push('no files in scope; the reviewer backend was not invoked');
     return finish([], 0, 0, false);
   }
