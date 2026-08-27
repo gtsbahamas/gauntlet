@@ -18,6 +18,7 @@ import { DEFAULT_MEMORY_PATH, loadMemory } from '../core/memory.js';
 import { parseConfig, STAGE_DEFAULTS, type GauntletConfig } from '../core/policy.js';
 import { STAGES } from '../core/schema.js';
 import { resolvePreset } from '../backends/presets.js';
+import { planCommands } from '../verify/oracles/build.js';
 import {
   DEFAULT_ASSAY_API_KEY_ENV,
   HOSTED_MEASURED_LATENCY_MS,
@@ -138,6 +139,7 @@ function checkBackend(
   config: GauntletConfig | undefined,
   env: NodeJS.ProcessEnv,
   which: (binary: string) => string | null,
+  repoRoot: string,
 ): Check[] {
   const backend = config?.backend ?? 'fake';
   const checks: Check[] = [];
@@ -193,6 +195,83 @@ function checkBackend(
           present.length > 0
             ? `credentials visible: ${present.join(', ')} (names only; values are never printed)`
             : `none of ${authVars.join(', ')} are set here. The agent may still be authenticated by its own login.`,
+      });
+    }
+    return checks;
+  }
+
+  if (backend === 'verify') {
+    const cfg = config?.verify ?? {};
+    const enabled = cfg.oracles ?? ['resolve', 'build', 'coverage'];
+    checks.push({
+      name: 'backend',
+      // Naming the enabled set is the point. A verify backend running one of
+      // three would report clean on the two it never made, and the config key
+      // that did that is a single line nobody re-reads.
+      status: enabled.length === 3 ? 'ok' : 'warn',
+      detail:
+        enabled.length === 3
+          ? 'verify backend: resolve, build, coverage'
+          : `verify backend: only ${enabled.join(', ')} enabled; the other checks will not run and cannot be reported`,
+    });
+
+    if (enabled.includes('resolve')) {
+      // Bare specifiers resolve against installed packages. Without them every
+      // import in the repository is a gap, which is honest and also useless.
+      const installed = fs.existsSync(path.join(repoRoot, 'node_modules'));
+      checks.push({
+        name: 'verify resolve',
+        status: installed ? 'ok' : 'warn',
+        detail: installed
+          ? 'node_modules present; bare specifiers can be resolved'
+          : 'no node_modules here, so every third-party import will be reported as unchecked rather than resolved. Install dependencies first.',
+      });
+    }
+
+    if (enabled.includes('build')) {
+      // Reuses the oracle's own planner rather than re-deriving discovery. Two
+      // copies of "which command answers whether this compiles" is how doctor
+      // ends up reporting a command the oracle does not actually run.
+      const plan = planCommands(repoRoot, {
+        ...(config?.verify?.build?.typecheck !== undefined
+          ? { typecheck: config.verify.build.typecheck }
+          : {}),
+        ...(config?.verify?.build?.build !== undefined ? { build: config.verify.build.build } : {}),
+      });
+      if (plan.commands.length === 0) {
+        checks.push({
+          name: 'verify build',
+          status: 'warn',
+          detail: plan.unchecked[0]?.why ?? 'no command could be discovered to answer whether the code compiles',
+        });
+      } else {
+        for (const cmd of plan.commands) {
+          const binary = cmd.argv[0] ?? '';
+          const found = which(binary);
+          checks.push({
+            name: `verify build (${cmd.kind})`,
+            status: found === null ? 'fail' : 'ok',
+            detail:
+              found === null
+                ? `needs "${binary}" for \`${cmd.label}\` but it is not on PATH`
+                : `\`${cmd.label}\` -> ${found}`,
+          });
+        }
+      }
+    }
+
+    if (enabled.includes('coverage')) {
+      const summaryPath = config?.verify?.coverage?.summaryPath ?? 'coverage/coverage-summary.json';
+      const hasSummary = fs.existsSync(path.join(repoRoot, summaryPath));
+      const hasCommand = (config?.verify?.coverage?.command ?? []).length > 0;
+      checks.push({
+        name: 'verify coverage',
+        status: hasSummary || hasCommand ? 'ok' : 'warn',
+        detail: hasCommand
+          ? `will run the configured command and read ${summaryPath}`
+          : hasSummary
+            ? `will read ${summaryPath}`
+            : `no ${summaryPath} and no verify.coverage.command, so coverage will be reported as unchecked on every run`,
       });
     }
     return checks;
@@ -482,7 +561,7 @@ export function doctor(opts: DoctorOptions): DoctorResult {
   const { check: configCheck, config } = checkConfig(repoRoot);
   checks.push(configCheck);
   checks.push(checkStages(config));
-  checks.push(...checkBackend(config, env, which));
+  checks.push(...checkBackend(config, env, which, repoRoot));
   checks.push(checkRepo(repoRoot));
   checks.push(...checkHooks(repoRoot));
   checks.push(checkMemory(repoRoot, config));

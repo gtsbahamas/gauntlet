@@ -84,7 +84,7 @@ const MIN_BUDGET_MS = 500;
 const MAX_TITLE_CHARS = 120;
 const MAX_MESSAGE_CHARS = 400;
 
-interface PlannedCommand {
+export interface PlannedCommand {
   kind: 'typecheck' | 'build';
   argv: readonly string[];
   /** How the command is named in findings and warnings. */
@@ -177,7 +177,7 @@ export class BuildOracle implements CodeOracle {
   }
 }
 
-interface Plan {
+export interface Plan {
   commands: PlannedCommand[];
   unchecked: Unchecked[];
   warnings: string[];
@@ -192,7 +192,7 @@ interface Plan {
  * has said what they want run, and quietly adding a second command to that is
  * how a fast hook becomes a slow one.
  */
-function planCommands(repoRoot: string, opts: BuildOracleOptions): Plan {
+export function planCommands(repoRoot: string, opts: BuildOracleOptions): Plan {
   const commands: PlannedCommand[] = [];
   const unchecked: Unchecked[] = [];
   const warnings: string[] = [];
