@@ -8,9 +8,15 @@
  * the judgement in it — enumerate, declare, restore, press, measure, classify —
  * because that is where every miss this was built to fix actually lives.
  *
- * Four methods. Anything that can navigate, evaluate a string of JS, and click
- * a selector can be a driver: Chrome over CDP, an existing cmux session, a
- * remote grid. The algorithm above it never learns which.
+ * Four required methods. Anything that can navigate, evaluate a string of JS,
+ * and click a selector can be a driver: Chrome over CDP, an existing cmux
+ * session, a remote grid. The algorithm above it never learns which.
+ *
+ * `hover` is the one optional method, and optional on purpose. A driver that
+ * cannot hover is not broken — it just cannot rescue a hover-activated control
+ * from being reported UNKNOWN, and the sweep says so in the reason rather than
+ * pretending the control was measured. Making it required would have forced
+ * every existing driver and test double to grow a method they have no use for.
  */
 export interface UiDriver {
   readonly name: string;
@@ -19,6 +25,17 @@ export interface UiDriver {
   evaluate<T>(expression: string): Promise<T>;
   /** A real click at the element's position — not a synthetic dispatchEvent. */
   click(selector: string): Promise<void>;
+  /**
+   * Move the pointer over the element and leave it there.
+   *
+   * Optional. Present so that a control which opens on `mouseenter` — every
+   * desktop mega-menu ever built — can be measured instead of reported as
+   * "nothing changed". A driver without it makes the sweep honest about the
+   * gap rather than silently widening the denominator.
+   */
+  hover?(selector: string): Promise<void>;
+  /** Type into the focused element. Optional: only the step runner needs it. */
+  type?(selector: string, text: string): Promise<void>;
   close(): Promise<void>;
 }
 

@@ -5,7 +5,7 @@ that runs at your agent's stop-hook, your pre-commit hook, your branch CI, and
 your whole-project audit — and remembers, across all four, what you already
 decided.
 
-MIT. Node 20+. Near-zero dependencies.
+MIT. Node 21+. Near-zero dependencies.
 
 > **Status: published. It reviews real code with a real agent at all four
 > checkpoints, and as of 0.3.0 it reviews a running UI in a real browser.** The
@@ -129,9 +129,11 @@ identity, verdict memory, gates and exit codes as code findings. Identity is
 keyed on the promise, never on coordinates, so a dismissal survives the layout
 moving.
 
-**Zero new dependencies.** CDP is a WebSocket carrying JSON, and Node has both.
-BYO browser, for the same reason as BYO reviewer: a review harness that drags a
-300MB dependency behind it is one a governed environment cannot approve.
+**Zero new dependencies.** CDP is a WebSocket carrying JSON, and Node has both
+from v21 — which is why `engines` says 21 rather than 20, where `WebSocket` is
+behind a flag. BYO browser, for the same reason as BYO reviewer: a review
+harness that drags a 300MB dependency behind it is one a governed environment
+cannot approve.
 
 **It will not report clean on a page it did not fully examine.** Declare 40
 affordances and measure 12, and the other 28 are named and the review is
@@ -142,16 +144,108 @@ inconclusive. Silence is never available.
 | Key | What it does |
 |---|---|
 | `prove.url` | the page to sweep |
+| `prove.auth` | steps to reach a signed-in surface, run once before the sweep |
+| `prove.journey` | the page's call to action, driven after the controls are measured |
 | `prove.followNavigation` | drive links that leave the page (default off: following one ends the sweep of *this* surface) |
 | `prove.maxAffordances` | cap the sweep; whatever it cuts off is **named**, never silently dropped |
 | `prove.cdpEndpoint` | default `http://127.0.0.1:9222` |
+| `prove.attachToUrl` | drive a tab that is already open, matched by URL substring, instead of opening one |
 | `prove.reportPath` | ingest a report produced elsewhere instead of driving |
 
-This is the `prove-every-action` discipline as tested code rather than as
-instructions a run can forget: enumerate, declare, restore, press, measure,
-classify. Driving the page's actual call to action end to end is still yours to
-supply — report it through the `journey` verdict, and note that omitting it is
-itself `inconclusive`.
+### Behind a login
+
+Gauntlet opens its own tab in the browser you point it at, which means it
+inherits that profile's cookies. Point it at a Chrome you are already signed
+into and the authenticated surface is simply reachable — no credential is
+involved because none is needed.
+
+For CI, or a cold profile, describe the sign-in as steps:
+
+```json
+{
+  "prove": {
+    "url": "https://example.com/dashboard",
+    "auth": {
+      "alreadyIn": "a[href='/dashboard/keys']",
+      "steps": [
+        { "goto": "https://example.com/login" },
+        { "fill": "#email", "value": "ci@example.com" },
+        { "fill": "#password", "secretEnv": "APP_PASSWORD" },
+        { "click": "form button[type=submit]", "label": "sign in" },
+        { "expectUrl": "/dashboard" }
+      ]
+    },
+    "journey": {
+      "name": "reach the API keys page",
+      "steps": [
+        { "click": "a[href='/dashboard/keys']" },
+        { "expectUrl": "/dashboard/keys" },
+        { "expectText": "API Keys" }
+      ]
+    }
+  }
+}
+```
+
+```bash
+APP_PASSWORD="$(your-secret-tool get app-password)" gauntlet review --stage=project
+```
+
+**There is nowhere in that file to put a password.** A `fill` step names an
+environment variable and the value is read at the moment it is typed, so the
+secret is never in the config, never in `argv`, and never at rest in the repo.
+Everything typed is registered with a redactor that scrubs it from anything on
+the way back out, and a `fill` step is described in reports without its
+selector — "which field holds the password" is worth nothing to a reader and is
+the one detail a report should not carry.
+
+**A login that fails stops the run.** It does not fall through and sweep the
+login page: a sweep that never reached the app reports zero findings, and zero
+findings from a sweep that did not happen looks exactly like a clean page.
+
+`alreadyIn` names a selector only a signed-in page shows. It is checked first,
+and if the session is already live the sign-in steps are skipped — which is the
+normal case on any browser profile that keeps its cookies.
+
+`journey` is Phase 5, now driven rather than trusted. It runs after every
+control is measured (the sweep re-navigates before each press, so a journey
+driven first would be wiped by the first control it touched). Omitting it is
+still `inconclusive` — controls are parts, the call to action is the machine.
+
+Steps: `goto` · `click` · `hover` · `fill` · `waitFor` · `expect` ·
+`expectText` · `expectUrl`. Every assertion polls until it holds or times out,
+because an assertion made one line after a click loses the race with the
+redirect it caused.
+
+### What it reaches, and what it still does not
+
+Written down rather than omitted, because an unstated limit reads as coverage.
+
+**Reached.** Controls that open on hover — a pointer is parked on the trigger
+and left there, and the panel is measured while it is up (`activation: "hover"`
+says so, since a control that needs a hovering pointer is a control that does
+nothing on a touch screen). Controls that scroll the page — the scroll is the
+effect, reported with where the reader landed, and it takes precedence over the
+effect finder so that sections fading in along the way are not mistaken for the
+control's doing. Signed-in surfaces, by cookie or by scripted login.
+
+**Not reached.**
+
+- **Whether a menu opened on the press or on the pointer arriving.** A real
+  click moves the pointer onto the control before it presses, and that movement
+  is what opens a hover menu. The two are indistinguishable from outside, so a
+  menu that opens on pointer-over and stays open is recorded as a click.
+- **A dead control that shows something on hover.** The rescue may only pass a
+  control, never fail one, so a button whose handler does nothing but which has
+  a tooltip can be passed on the tooltip. Deliberate: a false FAIL gets the tool
+  switched off, and then it catches nothing at all. The trade is stated on the
+  record in `activation`.
+- **Links that leave the page**, unless `followNavigation` is on. They are
+  named, not measured — following one ends the sweep of this surface.
+- **Anything needing a one-time code.** A login that emails a code cannot be
+  scripted here. Use a browser profile that is already signed in.
+- **A second viewport.** One sweep, one window size. A control that works at
+  1440px and is unreachable at 390px reads as passing.
 
 ## Commands
 

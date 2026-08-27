@@ -134,6 +134,9 @@ function selectReviewer(
       ...(p?.followNavigation !== undefined ? { followNavigation: p.followNavigation } : {}),
       ...(p?.maxAffordances !== undefined ? { maxAffordances: p.maxAffordances } : {}),
       ...(p?.cdpEndpoint !== undefined ? { cdpEndpoint: p.cdpEndpoint } : {}),
+      ...(p?.attachToUrl !== undefined ? { attachToUrl: p.attachToUrl } : {}),
+      ...(p?.auth !== undefined ? { auth: p.auth } : {}),
+      ...(p?.journey !== undefined ? { journey: p.journey } : {}),
       ...(opts.url === undefined && p?.url === undefined
         ? { reportPath: p?.reportPath ?? '.gauntlet/proof-report.json' }
         : p?.reportPath !== undefined

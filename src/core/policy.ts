@@ -11,6 +11,7 @@
  * `clean`.
  */
 import { z } from 'zod';
+import { StepsSchema } from '../prove/steps.js';
 import { ConfigError } from './errors.js';
 import {
   SEVERITIES,
@@ -219,6 +220,43 @@ export const ConfigSchema = z
         maxAffordances: z.number().int().positive().optional(),
         /** Where Chrome's DevTools endpoint listens. Default http://127.0.0.1:9222. */
         cdpEndpoint: z.string().min(1).optional(),
+        /**
+         * Drive a tab that is already open, matched by a substring of its URL,
+         * instead of opening a fresh one. Rarely wanted: the default opens its
+         * own tab in the same profile, which already inherits whatever session
+         * the person is signed into.
+         */
+        attachToUrl: z.string().min(1).optional(),
+        /**
+         * Steps to run once, before the sweep, to reach a signed-in surface.
+         *
+         * There is no place here to put a password, by construction — a fill
+         * step names an environment variable and the value is read at the
+         * moment it is typed. Feed it from wherever secrets live:
+         * `PW="$(creds use my-login)" gauntlet review --backend prove`.
+         */
+        auth: z
+          .strictObject({
+            steps: StepsSchema,
+            /**
+             * A selector that only a signed-in page shows. Checked against the
+             * target URL first; if it is there, the login steps are skipped.
+             * Without it, every run after the first fails on a browser profile
+             * that kept its cookies — and a run that never swept reports zero
+             * findings, which looks exactly like a clean page.
+             */
+            alreadyIn: z.string().min(1).optional(),
+          })
+          .optional(),
+        /**
+         * Phase 5. The page's actual job, driven after every control has been
+         * measured. A surface whose every control passes while its call to
+         * action was never driven is not proven, and without this the prove
+         * backend can only ever say so — it cannot fix it.
+         */
+        journey: z
+          .strictObject({ name: z.string().min(1), steps: StepsSchema })
+          .optional(),
         /** Ingest mode: a proof report produced elsewhere. */
         reportPath: z.string().min(1).optional(),
       })

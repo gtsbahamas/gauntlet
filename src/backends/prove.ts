@@ -27,6 +27,7 @@ import {
 import { classify, describeMeasurement, type Perceptibility } from '../prove/oracle.js';
 import { sweep } from '../prove/sweep.js';
 import { CdpDriver } from '../prove/cdp.js';
+import { Redactor, runSteps, type Step } from '../prove/steps.js';
 import type { UiDriver } from '../prove/driver.js';
 import type { ReviewRequest } from '../core/context.js';
 import type { StagePolicy } from '../core/policy.js';
@@ -73,6 +74,29 @@ const AffordanceSchema = z.object({
     .optional(),
   /** Where the control itself sat, so a report can say "trigger here, effect there". */
   triggerTop: z.number().optional(),
+  /**
+   * How the effect was produced. Absent means the ordinary case, a click.
+   *
+   * `hover` is recorded rather than smoothed over because it changes what the
+   * measurement means: the panel exists while a pointer rests on the trigger
+   * and not otherwise. A reader who is told "this passed" and not told it
+   * needs a pointer parked on it has been told something slightly false, and
+   * on a touch device it may be the whole story.
+   */
+  activation: z.enum(['click', 'hover']).optional(),
+  /**
+   * The press scrolled the page. That is an effect, and a large one — there is
+   * no element to measure because the thing that moved was the viewport.
+   *
+   * Recorded rather than measured because the oracle's question ("is this
+   * element perceptible?") has no subject here: every element is exactly as
+   * perceptible as it was, and what changed is which ones the reader is
+   * looking at. `landedOn` is what a person would now be reading, so a human
+   * can check the claim without re-running anything.
+   */
+  scrolled: z
+    .object({ from: z.number(), to: z.number(), landedOn: z.string().optional() })
+    .optional(),
   /** A deliberately inert control, with the reason a user can see. */
   refusedReason: z.string().min(1).optional(),
 });
@@ -146,7 +170,7 @@ function evidenceFor(
     role: a.role,
     name: a.name,
     effectClass: a.effectClass,
-    observed,
+    observed: a.activation === 'hover' ? `${observed}; produced by hover, not by a click` : observed,
     viewport: {
       width: Math.max(1, Math.round(a.measurement.viewport.width)),
       height: Math.max(1, Math.round(a.measurement.viewport.height)),
@@ -166,6 +190,12 @@ export function findingsFromReport(report: ProveReport): {
     // A refusal is a design decision, not a defect — but only when the reason is
     // visible to the user. A control disabled with nothing said is a dead end.
     if (a.refusedReason !== undefined) continue;
+
+    // The page moved. The control did its job, loudly, and there is nothing to
+    // report. Skipped explicitly rather than falling through the missing
+    // measurement below, so that a future edit to that branch cannot quietly
+    // turn every working scroll button back into a finding.
+    if (a.scrolled !== undefined) continue;
 
     if (a.stateFlip !== undefined) {
       findings.push({
@@ -312,6 +342,12 @@ export interface ProveOptions {
   followNavigation?: boolean;
   maxAffordances?: number;
   cdpEndpoint?: string;
+  /** Drive an already-open tab matched by URL substring instead of a new one. */
+  attachToUrl?: string;
+  /** Steps run once before the sweep, to reach a signed-in surface. */
+  auth?: { steps: Step[]; alreadyIn?: string | undefined };
+  /** Phase 5: the page's actual job, driven after the controls are measured. */
+  journey?: { name: string; steps: Step[] } | undefined;
   /** Injectable for tests; defaults to a CDP driver against a running Chrome. */
   driver?: UiDriver;
 }
@@ -358,9 +394,18 @@ export class ProveReviewer implements Reviewer {
   private async drive(): Promise<ProveReport> {
     const driver =
       this.opts.driver ??
-      new CdpDriver(this.opts.cdpEndpoint !== undefined ? { endpoint: this.opts.cdpEndpoint } : {});
+      new CdpDriver({
+        ...(this.opts.cdpEndpoint !== undefined ? { endpoint: this.opts.cdpEndpoint } : {}),
+        ...(this.opts.attachToUrl !== undefined ? { attachToUrl: this.opts.attachToUrl } : {}),
+      });
+    // One redactor for the whole run. Everything typed into the page goes in,
+    // and every string that comes back out — a journey detail, a failure
+    // message, a URL carrying a token — goes through it.
+    const redactor = new Redactor();
     try {
-      return await sweep({
+      await this.authenticate(driver, redactor);
+
+      const report = await sweep({
         driver,
         url: this.opts.url as string,
         ...(this.opts.route !== undefined ? { route: this.opts.route } : {}),
@@ -371,10 +416,86 @@ export class ProveReviewer implements Reviewer {
           ? { maxAffordances: this.opts.maxAffordances }
           : {}),
       });
+
+      const journey = await this.driveJourney(driver, redactor);
+      return journey === undefined ? report : { ...report, journey };
     } finally {
       // Only close a driver we made. A caller-supplied one is theirs to manage.
       if (this.opts.driver === undefined) await driver.close();
     }
+  }
+
+  /**
+   * Reach the signed-in surface, or fail the whole review.
+   *
+   * Throwing is the point. The runner turns a backend throw into an
+   * inconclusive review with the reason attached, and that is the only correct
+   * outcome here: a sweep that runs anyway would enumerate a login page,
+   * measure its two controls, find nothing wrong, and report a clean review of
+   * a surface nobody asked about. A wrong answer that looks like a right one is
+   * exactly what this backend exists to stop.
+   */
+  private async authenticate(driver: UiDriver, redactor: Redactor): Promise<void> {
+    const auth = this.opts.auth;
+    if (auth === undefined) return;
+
+    // Is there already a session? On any browser profile that persists — which
+    // is every profile a person actually uses, and the whole point of pointing
+    // this at the browser you are already signed into — the second run finds
+    // itself logged in, `/login` redirects to the app, and a script that goes
+    // looking for an email field finds nothing.
+    //
+    // That failure is not hypothetical and it is not loud in the right way:
+    // the review comes back inconclusive with a login error, which reads like
+    // a broken login rather than a session that was already fine. Worse, a run
+    // that never swept anything reports zero findings, and zero findings from
+    // a sweep that did not happen looks exactly like a clean page.
+    if (auth.alreadyIn !== undefined) {
+      await driver.goto(this.opts.url as string);
+      const already = await runSteps({
+        driver,
+        steps: [{ expect: auth.alreadyIn, timeoutMs: 2_000, label: 'an existing session' }],
+        redactor,
+      });
+      if (already.ok) return;
+    }
+
+    const result = await runSteps({ driver, steps: auth.steps, redactor });
+    if (!result.ok) {
+      throw new ConfigError(
+        redactor.scrub(
+          `could not reach the authenticated surface: the login failed at "${result.stage ?? 'an unnamed step'}"` +
+            `${result.detail === undefined ? '' : ` — ${result.detail}`}. ` +
+            'Nothing was swept, because sweeping a login page and reporting it clean would be worse than saying so.',
+        ),
+      );
+    }
+  }
+
+  /**
+   * Phase 5, driven rather than trusted.
+   *
+   * Runs AFTER the sweep, not before, and the ordering is load-bearing: the
+   * sweep re-navigates before every single press, so a journey driven first
+   * would be wiped by the first control it measured. A journey that fails
+   * still returns a verdict rather than throwing — a broken call to action is
+   * a finding about the app, not a failure of the review.
+   */
+  private async driveJourney(
+    driver: UiDriver,
+    redactor: Redactor,
+  ): Promise<ProveReport['journey']> {
+    const journey = this.opts.journey;
+    if (journey === undefined) return undefined;
+
+    const result = await runSteps({ driver, steps: journey.steps, redactor });
+    if (result.ok) return { name: journey.name, verdict: 'proven' };
+    return {
+      name: journey.name,
+      verdict: 'failed',
+      ...(result.stage !== undefined ? { stage: redactor.scrub(result.stage) } : {}),
+      ...(result.detail !== undefined ? { detail: redactor.scrub(result.detail) } : {}),
+    };
   }
 
   /** Read a proof report someone else produced. */
