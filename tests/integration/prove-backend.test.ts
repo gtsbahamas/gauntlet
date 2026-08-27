@@ -184,6 +184,21 @@ describe('the denominator cannot be silently shrunk', () => {
   });
 });
 
+describe('an empty sweep is not a clean one', () => {
+  it('refuses to accept zero affordances as zero to check', async () => {
+    const { report } = await run({
+      route: '/spa',
+      affordanceCount: 0,
+      affordances: [],
+      journey: { name: 'use the app', verdict: 'proven' },
+    });
+    expect(report.findings).toHaveLength(0);
+    expect(report.invalidFindingCount).toBe(1);
+    expect(report.reviewOutcome).toBe('inconclusive');
+    expect(report.warnings.join(' ')).toMatch(/ran before the app rendered/);
+  });
+});
+
 describe('the memory the sweep never had', () => {
   it('stops re-reporting a control after it is dismissed, across runs', async () => {
     const repoRoot = makeRepo(SAMPLE_FILES);

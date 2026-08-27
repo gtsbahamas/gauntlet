@@ -243,6 +243,20 @@ export function findingsFromReport(report: ProveReport): {
     warnings.push(`not measured: ${u.name ?? u.selector} (${u.role ?? 'unknown role'}) — ${u.reason}`);
   }
 
+  // A sweep that found nothing is not a page with nothing on it — it is almost
+  // always a sweep that ran before the page rendered. Measured on brazilnut.ai:
+  // at readyState "complete" the document held 0 affordances and 22 bytes of
+  // text, and 3s later 34 affordances. Reporting that as "0 of 0 accounted for"
+  // is the never-enumerated failure wearing a clean report as a disguise.
+  if (report.affordanceCount === 0) {
+    unreportable += 1;
+    warnings.push(
+      `no affordances at all were found on ${report.route}. A page with genuinely zero buttons, ` +
+        'links and controls is rare; a sweep that ran before the app rendered is not. Treat this ' +
+        'as unproven until the page is known to be static.',
+    );
+  }
+
   const listed = report.affordances.length + (report.unmeasured?.length ?? 0);
   if (listed < report.affordanceCount) {
     const missing = report.affordanceCount - listed;

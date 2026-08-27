@@ -39,6 +39,14 @@ export interface CdpOptions {
 
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:9222';
 
+/**
+ * Kept in step with the sweep's own selector on purpose: settling is judged on
+ * the same thing the sweep is about to count, so "the page stopped changing"
+ * means "the set of pressable things stopped changing".
+ */
+const AFFORDANCE_PROBE =
+  'button, a[href], [role=button], [role=tab], [role=menuitem], [role=switch], [role=checkbox], summary, [onclick]';
+
 export class CdpDriver implements UiDriver {
   readonly name = 'cdp';
   private ws: WebSocket | undefined;
@@ -150,16 +158,56 @@ export class CdpDriver implements UiDriver {
 
   async goto(url: string): Promise<void> {
     await this.send('Page.navigate', { url });
-    // Wait for the document to be usable rather than for a load event: SPAs
-    // fire load long before anything a user could press exists, and acting on
-    // the previous page is the single most common browser-automation defect.
+    await this.waitForSettle(url);
+  }
+
+  /**
+   * Wait for the DOM to stop changing, not for `readyState`.
+   *
+   * `readyState === 'complete'` is worthless on a client-rendered app and the
+   * failure it causes is the worst one available: the sweep runs against an
+   * empty document, finds no affordances, and reports every affordance
+   * accounted for. Measured on brazilnut.ai 2026-08-26 — at the moment
+   * readyState said "complete" the page had 0 affordances and 22 bytes of text;
+   * three seconds later it had 34 affordances and 2,670 bytes.
+   *
+   * Server-rendered pages hide this completely, which is why seatrial.io never
+   * showed it. Settle on the numbers instead: same affordance count and same
+   * text length across consecutive samples.
+   */
+  private async waitForSettle(url: string): Promise<void> {
     const deadline = Date.now() + this.timeoutMs;
+    let last = '';
+    let stable = 0;
+
     for (;;) {
-      const ready = await this.evaluate<string>('document.readyState');
-      const here = await this.evaluate<string>('location.href');
-      if ((ready === 'interactive' || ready === 'complete') && here !== 'about:blank') return;
-      if (Date.now() > deadline) throw new DriverError(`page did not become ready: ${url}`);
-      await new Promise((r) => setTimeout(r, 100));
+      const state = await this.evaluate<{ ready: string; sig: string; href: string }>(
+        `(function(){return {
+           ready: document.readyState,
+           href: location.href,
+           sig: (document.body ? document.body.innerText.length : 0) + ':' +
+                document.querySelectorAll(${JSON.stringify(AFFORDANCE_PROBE)}).length
+         };})()`,
+      );
+
+      if (state.ready !== 'loading' && state.href !== 'about:blank') {
+        if (state.sig === last) {
+          stable++;
+          // Three matching samples ~360ms apart. Two is not enough: a lazy
+          // section can land between the first pair and still be missed.
+          if (stable >= 3) return;
+        } else {
+          stable = 0;
+          last = state.sig;
+        }
+      }
+
+      if (Date.now() > deadline) {
+        throw new DriverError(
+          `page never settled within ${this.timeoutMs}ms: ${url} (last signature ${last || 'none'})`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 120));
     }
   }
 

@@ -52,6 +52,11 @@ export function probeNameOf(expression: string): ProbeName | null {
   return m === null ? null : (m[1] as ProbeName);
 }
 
+/** Between measurements while waiting for a transition to finish. */
+const MEASURE_SETTLE_MS = 150;
+/** ~1.5s of settling. Longer than any tasteful CSS transition, shorter than a wait a person notices. */
+const MEASURE_SETTLE_TRIES = 10;
+
 const AFFORDANCE_SELECTOR =
   'button, a[href], [role=button], [role=tab], [role=menuitem], [role=switch], [role=checkbox], summary, [onclick]';
 
@@ -448,6 +453,45 @@ export async function sweep(opts: SweepOptions): Promise<ProveReport> {
   };
 }
 
-async function measure(driver: UiDriver, selector: string): Promise<ProveReport['affordances'][number]['measurement']> {
-  return driver.evaluate(probe('oracle', ORACLE_SOURCE, selector));
+/**
+ * Measure, and keep measuring until the number stops moving.
+ *
+ * A single reading taken a fixed delay after the press catches CSS transitions
+ * mid-flight and reports them as defects. Measured on brazilnut.ai 2026-08-26:
+ * a scroll-reveal section read `opacity 0.029` and classified `transparent`,
+ * while at rest it is opacity 0 and fully revealed it is opacity 1. Neither
+ * number is 0.029 — that was the fade, photographed halfway.
+ *
+ * A false FAIL is worse than a missed one. A sweep that invents defects gets
+ * switched off, and then it catches nothing at all.
+ */
+async function measure(
+  driver: UiDriver,
+  selector: string,
+): Promise<NonNullable<ProveReport['affordances'][number]['measurement']>> {
+  type M = NonNullable<ProveReport['affordances'][number]['measurement']>;
+  const read = (): Promise<M> => driver.evaluate<M>(probe('oracle', ORACLE_SOURCE, selector));
+  const key = (m: M): string =>
+    `${m.effectiveOpacity}|${Math.round(m.rect.top)}|${Math.round(m.rect.width)}x${Math.round(m.rect.height)}|${Math.round(m.visible.width)}x${Math.round(m.visible.height)}`;
+
+  let last = await read();
+  let lastKey = key(last);
+  let stable = 0;
+
+  for (let i = 0; i < MEASURE_SETTLE_TRIES; i++) {
+    await new Promise((r) => setTimeout(r, MEASURE_SETTLE_MS));
+    const next = await read();
+    const nextKey = key(next);
+    if (nextKey === lastKey) {
+      stable++;
+      if (stable >= 2) return next;
+    } else {
+      stable = 0;
+    }
+    last = next;
+    lastKey = nextKey;
+  }
+  // Still moving. The last reading is the closest thing to the resting state
+  // available, and the caller's verdict carries whatever it says.
+  return last;
 }
