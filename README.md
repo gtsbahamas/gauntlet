@@ -7,12 +7,14 @@ decided.
 
 MIT. Node 20+. Near-zero dependencies.
 
-> **Status: published, and it reviews real code with a real agent at all four
-> checkpoints.** The pipeline, the BYO agent-CLI backend, the Assay backend
-> (local binary and hosted transport), the four trigger adapters (stop-hook
-> config, pre-commit hook, CI workflow, project audit) and `init`/`doctor` are
-> built and tested. Verified end to end against the live `claude` CLI and the
-> live hosted Assay API. See
+> **Status: published. It reviews real code with a real agent at all four
+> checkpoints, and as of 0.3.0 it reviews a running UI in a real browser.** The
+> pipeline, the BYO agent-CLI backend, the Assay backend (local binary and
+> hosted transport), the `prove` backend and its Chrome driver, the four trigger
+> adapters (stop-hook config, pre-commit hook, CI workflow, project audit) and
+> `init`/`doctor` are built and tested. Verified end to end against the live
+> `claude` CLI, the live hosted Assay API, and two live websites — where it
+> found a real invisible-state-flip defect. See
 > [`docs/implementation-plan.md`](docs/implementation-plan.md) for what was
 > measured rather than assumed.
 
@@ -61,7 +63,7 @@ From a clone instead:
 
 ```bash
 npm install
-npm test              # 438 tests
+npm test              # 488 tests
 npm run typecheck
 npm run build
 npm run prove:silence # 0 outbound calls with telemetry off, and the control proves the probe works
@@ -95,11 +97,68 @@ group** so a timeout kills anything it spawned, a **capped** stdout, and a
 worktree **photographed before and after**. If it edits a file, the review is
 `inconclusive` and the report names the file.
 
+## Review a running UI
+
+Reading code cannot tell you whether a button does anything a person can see. A
+handler can be perfect, its state consumed, and the panel it reveals can render
+1,900px below the fold — no line of source is wrong. So Gauntlet also drives.
+
+```bash
+# a Chrome that is already listening. Gauntlet never installs or launches one.
+chrome --remote-debugging-port=9222 --headless=new --window-size=1440,900
+```
+
+```json
+{ "version": 1, "backend": "prove", "prove": { "url": "http://localhost:3000/checkout" } }
+```
+
+```bash
+gauntlet review --stage=project
+```
+
+It enumerates every affordance, declares the promise each one makes **before**
+pressing it, restores the page between presses, presses for real, and measures
+whether the effect became perceptible — then classifies:
+
+`perceptible` · `not-rendered` · `zero-size` · `transparent` · `clipped` ·
+`occluded` · `outside-viewport` · `sliver` · `invisible-state-flip`
+
+Findings carry runtime evidence — route, role, accessible name, and the
+measurement in the units a person experiences — and flow through the same
+identity, verdict memory, gates and exit codes as code findings. Identity is
+keyed on the promise, never on coordinates, so a dismissal survives the layout
+moving.
+
+**Zero new dependencies.** CDP is a WebSocket carrying JSON, and Node has both.
+BYO browser, for the same reason as BYO reviewer: a review harness that drags a
+300MB dependency behind it is one a governed environment cannot approve.
+
+**It will not report clean on a page it did not fully examine.** Declare 40
+affordances and measure 12, and the other 28 are named and the review is
+`inconclusive`. Skip the call to action and it is inconclusive. Find zero
+affordances — almost always a sweep that ran before the app rendered — and it is
+inconclusive. Silence is never available.
+
+| Key | What it does |
+|---|---|
+| `prove.url` | the page to sweep |
+| `prove.followNavigation` | drive links that leave the page (default off: following one ends the sweep of *this* surface) |
+| `prove.maxAffordances` | cap the sweep; whatever it cuts off is **named**, never silently dropped |
+| `prove.cdpEndpoint` | default `http://127.0.0.1:9222` |
+| `prove.reportPath` | ingest a report produced elsewhere instead of driving |
+
+This is the `prove-every-action` discipline as tested code rather than as
+instructions a run can forget: enumerate, declare, restore, press, measure,
+classify. Driving the page's actual call to action end to end is still yours to
+supply — report it through the `journey` verdict, and note that omitting it is
+itself `inconclusive`.
+
 ## Commands
 
 ```
 gauntlet review --stage=<stop-hook|pre-commit|branch|project> [options]
 gauntlet review --format=<terminal|json|github>
+gauntlet review --url=<url>   sweep this page (prove backend), overriding config
 gauntlet dismiss <finding-id> --reason "<why>" [--scope=…] [--expires=…]
 gauntlet stop-hook            reads a Stop-hook payload on stdin
 gauntlet init [--force] [--dry-run] [--merge-precommit] [--backend=<name>]
