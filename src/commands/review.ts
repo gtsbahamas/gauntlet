@@ -19,6 +19,8 @@ import type { Report, Stage, VerdictRecord } from '../core/schema.js';
 import { FAKE_FIXTURES, FakeReviewer, type FakeFixture } from '../backends/fake.js';
 import { CliReviewer } from '../backends/cli.js';
 import { ProveReviewer } from '../backends/prove.js';
+import { VerifyReviewer } from '../backends/verify.js';
+import { oraclesFromConfig } from '../verify/oracles/index.js';
 import { assayReviewerFromConfig } from '../backends/assay.js';
 import type { Reviewer } from '../backends/types.js';
 import { exitCodeForReport, type ExitCode } from '../output/exit-codes.js';
@@ -137,6 +139,8 @@ function selectReviewer(
       ...(p?.attachToUrl !== undefined ? { attachToUrl: p.attachToUrl } : {}),
       ...(p?.auth !== undefined ? { auth: p.auth } : {}),
       ...(p?.journey !== undefined ? { journey: p.journey } : {}),
+      ...(p?.avoid !== undefined ? { avoid: p.avoid } : {}),
+      ...(p?.pressDestructive !== undefined ? { pressDestructive: p.pressDestructive } : {}),
       ...(opts.url === undefined && p?.url === undefined
         ? { reportPath: p?.reportPath ?? '.gauntlet/proof-report.json' }
         : p?.reportPath !== undefined
@@ -152,6 +156,12 @@ function selectReviewer(
       stage: policy.stage,
       timeoutMs: policy.timeoutMs,
       ...(opts.env ? { env: opts.env } : {}),
+    });
+  }
+  if (name === 'verify') {
+    return new VerifyReviewer({
+      repoRoot: opts.repoRoot,
+      oracles: oraclesFromConfig(config?.verify ?? {}),
     });
   }
   throw new ConfigError(`unknown backend "${name}"`);

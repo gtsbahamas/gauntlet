@@ -348,6 +348,10 @@ export interface ProveOptions {
   auth?: { steps: Step[]; alreadyIn?: string | undefined };
   /** Phase 5: the page's actual job, driven after the controls are measured. */
   journey?: { name: string; steps: Step[] } | undefined;
+  /** Extra control names the sweep refuses to press, added to its built-in list. */
+  avoid?: readonly string[] | undefined;
+  /** Press destructive-looking controls anyway. Default false, deliberately. */
+  pressDestructive?: boolean | undefined;
   /** Injectable for tests; defaults to a CDP driver against a running Chrome. */
   driver?: UiDriver;
 }
@@ -414,6 +418,10 @@ export class ProveReviewer implements Reviewer {
           : {}),
         ...(this.opts.maxAffordances !== undefined
           ? { maxAffordances: this.opts.maxAffordances }
+          : {}),
+        ...(this.opts.avoid !== undefined ? { avoid: this.opts.avoid } : {}),
+        ...(this.opts.pressDestructive !== undefined
+          ? { pressDestructive: this.opts.pressDestructive }
           : {}),
       });
 

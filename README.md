@@ -407,6 +407,8 @@ report are still emitted.
 | `cli` | Your own agent CLI (Claude, Codex, Copilot, or any configured argv) as a contained subprocess. | whatever your agent does |
 | `assay` (local) | The local Assay binary's formal checks, over MCP stdio. | **none by default** |
 | `assay` (hosted) | The hosted 3-phase pipeline — claim extraction, verification (LLM + formal), remediation — at `<baseUrl>/api/v1/forward`. Opt-in, ~85s per file. | **your source is sent to that server** |
+| `verify` | Oracles that answer by resolving and running: import resolution, the typechecker, coverage. No model anywhere in it. | none |
+| `prove` | Drives a real browser and measures what a person could perceive. | your app only |
 
 The Assay backend deserves its specifics stated, because they were measured
 rather than assumed:
@@ -428,6 +430,53 @@ rather than assumed:
 - It only covers TypeScript, JavaScript and Python. Files in other languages are
   skipped and **the count is reported**, because a sweep that examined 2 of 40
   files and said "clean" is the exact failure this project exists to stop.
+
+### The verify backend: answers, not opinions
+
+`cli` and `assay` hand your source to a model and ask what it thinks. That is
+useful, and it is the weaker half of an asymmetry: the model reviewing the code
+is the same class of thing that wrote it, carrying the same forgotten
+constraints and the same confident wrong priors. Generation is
+under-determined; discrimination is bounded.
+
+The `verify` backend stays on the bounded side. Nothing in it forms an opinion.
+
+```json
+{ "version": 1, "backend": "verify" }
+```
+
+| Oracle | The question | How it answers |
+|---|---|---|
+| `resolve` | Does every import point at something that exists? | Node's own resolver plus the package's `exports` map. Never imports the target — that would execute third-party code. |
+| `build` | Does it compile? | Your `typecheck` script, parsed into findings anchored at the real line. |
+| `coverage` | Was this code actually executed by the suite? | An istanbul-format coverage summary. |
+
+**`resolve` exists for the case `build` cannot serve.** Measured 2026-08-27 on a
+TypeScript project with a `typecheck` script, `tsc` caught all four planted
+defects — a hallucinated named export from a real package, a nonexistent
+package, a hallucinated local export, a dead relative path — the same four, so
+there `resolve` is largely redundant. Its own ground is a **JavaScript project
+with no typechecker**, where `build` honestly reports `unchecked` and `resolve`
+still finds both broken imports. That is the vibe-coded app this whole tool is
+aimed at.
+
+**A gap is never a pass.** No `typecheck` script, no coverage summary, an
+oracle that threw, a diagnostic with no file to anchor to, a Node builtin whose
+exports cannot be read off disk — every one is counted and named, and the
+review comes back `inconclusive`. Run it on this repository and it says so:
+zero findings, three named gaps, `inconclusive`. Zero findings from a check
+that did not happen is the false clean this project exists to stop.
+
+**Only diagnostics in the files under review become findings.** Errors
+elsewhere are one counted line in the warnings. A pre-commit hook that fails on
+code the commit never touched is deleted in week one.
+
+**A reviewer does not write.** `resolve` and `coverage` cannot. A `build`
+script can and does — writing `dist/` is its purpose — so it is **never
+discovered automatically**, only run when you configure `verify.build.build`.
+When it runs, the backend reports `mutatedFiles: null` ("could not be
+checked"), never `[]`, because `[]` would be a claim it cannot support to the
+gate that enforces this.
 
 ### The hosted Assay transport
 
@@ -689,6 +738,13 @@ stage override → CLI flags → environment variables.
   "fake": { "fixture": "critical-finding" }
 }
 ```
+
+The `prove` and `verify` keys are documented in their own sections above.
+Two of them are safety defaults worth restating here, because both default to
+the cautious answer and both would be easy to flip by accident:
+`prove.pressDestructive` (false — the sweep refuses to press a control whose
+name suggests it deletes, charges, sends, or ends the session) and the absence
+of any auto-discovered build command in `verify`.
 
 `fake.fixture` pins what the fake backend reports. It is how you confirm a
 freshly installed hook actually fires — pin a fixture, make a commit, watch the

@@ -257,8 +257,75 @@ export const ConfigSchema = z
         journey: z
           .strictObject({ name: z.string().min(1), steps: StepsSchema })
           .optional(),
+        /**
+         * Extra control names the sweep must refuse to press, added to its
+         * built-in list rather than replacing it.
+         *
+         * The sweep is a write-capable actor against a live application, which
+         * is easy to forget because it cannot touch the worktree. Measured
+         * 2026-08-27: it pressed 34 controls on one marketing page and every
+         * control on a live authenticated dashboard, and it retries a failed
+         * click once. Aimed at a real app with no guard, it presses "Delete".
+         */
+        avoid: z.array(z.string().min(1)).optional(),
+        /**
+         * Press destructive-looking controls anyway. Default false, and the
+         * default is the safe one on purpose. Turn it on only against a tenant
+         * you are willing to lose.
+         */
+        pressDestructive: z.boolean().optional(),
         /** Ingest mode: a proof report produced elsewhere. */
         reportPath: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+    /**
+     * The verify backend: oracles that answer by resolving and running rather
+     * than by reading and opining.
+     *
+     * Every command below is an argv ARRAY, never a string. There is exactly
+     * one spawn in this codebase (`backends/process.ts`) and it runs without a
+     * shell, so a config file cannot smuggle a pipeline, a redirect or a `;`
+     * into a command — a `gauntlet.json` arrives from a repository, and a
+     * repository is untrusted data.
+     */
+    verify: z
+      .strictObject({
+        /**
+         * Which oracles run, in order. Omitted means all of them: a verify
+         * backend silently running one check would report clean on the two it
+         * never made.
+         */
+        oracles: z.array(z.enum(['resolve', 'build', 'coverage'])).min(1).optional(),
+        build: z
+          .strictObject({
+            /** e.g. ["npm", "run", "typecheck"] */
+            typecheck: z.array(z.string().min(1)).min(1).optional(),
+            /** e.g. ["npm", "run", "build"] */
+            build: z.array(z.string().min(1)).min(1).optional(),
+            /** Environment names passed through; nothing else reaches the child. */
+            envAllowlist: z.array(z.string().min(1)).optional(),
+          })
+          .optional(),
+        coverage: z
+          .strictObject({
+            /** The command that produces a coverage summary, e.g. ["npm","run","test:coverage"]. */
+            command: z.array(z.string().min(1)).min(1).optional(),
+            /** Istanbul-format summary. Default coverage/coverage-summary.json. */
+            summaryPath: z.string().min(1).optional(),
+            envAllowlist: z.array(z.string().min(1)).optional(),
+          })
+          .optional(),
+        resolve: z
+          .strictObject({
+            /**
+             * Module specifiers to accept without resolving — a bundler alias,
+             * a virtual module, anything that exists only at build time.
+             * Everything skipped is NAMED in the report, never silently passed.
+             */
+            ignore: z.array(z.string().min(1)).optional(),
+          })
+          .optional(),
       })
       .strict()
       .optional(),

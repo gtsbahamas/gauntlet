@@ -537,3 +537,128 @@ describe('a state flip survives the hover rescue', () => {
     expect(r.affordances[0]?.stateFlip?.changed).toEqual(['details']);
   });
 });
+
+describe('a control that can do something irreversible', () => {
+  it('is refused and named, and the benign control beside it is still measured', async () => {
+    // Measured 2026-08-27: the sweep pressed all 34 controls on brazilnut.ai
+    // and every control on a signed-in dashboard at tryassay.ai, with no list
+    // of any kind between it and them — and a click that will not land is
+    // retried, so a "Delete account" would have been pressed twice.
+    const d = new ScriptedDriver([
+      { name: 'Delete account', effect: VISIBLE },
+      { name: 'Open Calculator', effect: VISIBLE },
+    ]);
+    const r = await sweep({ driver: d, url });
+
+    expect(d.clicks).toEqual(['[data-gauntlet-af="1"]']);
+    expect(r.affordances.map((a) => a.name)).toEqual(['Open Calculator']);
+
+    const refused = (r.unmeasured ?? []).find((u) => u.name === 'Delete account');
+    expect(refused?.reason).toMatch(/refused to press it/);
+    expect(refused?.reason).toMatch(/"delete"/);
+    // Named, never dropped: the denominator still accounts for both controls,
+    // so the review is inconclusive rather than reading clean.
+    expect(r.affordanceCount).toBe(2);
+    expect(r.affordances.length + (r.unmeasured?.length ?? 0)).toBe(2);
+  });
+
+  it('adds a caller pattern to the defaults instead of replacing them', async () => {
+    // A caller who names their own dangerous button has told us about that
+    // button. They have not declared the other thirty-five words safe.
+    const d = new ScriptedDriver([
+      { name: 'Fire the cannon', effect: VISIBLE },
+      { name: 'Delete account', effect: VISIBLE },
+      { name: 'Open Calculator', effect: VISIBLE },
+    ]);
+    const r = await sweep({ driver: d, url, avoid: ['fire the cannon'] });
+
+    expect(d.clicks).toEqual(['[data-gauntlet-af="2"]']);
+    const reasons = (r.unmeasured ?? []).map((u) => u.reason).join(' | ');
+    expect(reasons).toMatch(/"fire the cannon"/);
+    expect(reasons).toMatch(/"delete"/);
+  });
+
+  it('ignores a blank caller pattern rather than guarding the whole page', async () => {
+    // An empty string compiles to a regex that matches every name. Left in, one
+    // stray comma in a config array skips every control on the page and reports
+    // a surface with nothing on it — which is the disguise this backend treats
+    // as its most suspicious result.
+    const d = new ScriptedDriver([{ name: 'Open Calculator', effect: VISIBLE }]);
+    const r = await sweep({ driver: d, url, avoid: ['', '   '] });
+
+    expect(d.clicks).toHaveLength(1);
+    expect(r.affordances).toHaveLength(1);
+  });
+
+  it('presses it when the caller has switched the guard off', async () => {
+    const d = new ScriptedDriver([{ name: 'Delete account', effect: VISIBLE }]);
+    const r = await sweep({ driver: d, url, pressDestructive: true });
+
+    expect(d.clicks).toEqual(['[data-gauntlet-af="0"]']);
+    expect(r.affordances).toHaveLength(1);
+    expect(r.unmeasured ?? []).toHaveLength(0);
+  });
+
+  it('refuses before the hover rescue, not after it', async () => {
+    // The navigate branch reaches for the hover rescue before anything else
+    // touches the control. A guard sitting next to driver.click would already
+    // have rested the pointer on "Cancel subscription" and fired whatever
+    // mouseenter is wired to it before deciding not to press.
+    const d = new ScriptedDriver([
+      { name: 'Cancel subscription', href: '/billing/cancel', effect: null, hoverEffect: VISIBLE },
+    ]);
+    const r = await sweep({ driver: d, url });
+
+    expect(d.hovers).toHaveLength(0);
+    expect(d.clicks).toHaveLength(0);
+    expect(r.unmeasured?.[0]?.reason).toMatch(/"cancel"/);
+  });
+
+  it('matches on word boundaries, so a dropdown is not a DROP', async () => {
+    // The blunt instrument has to be blunt in one direction only. A substring
+    // test would take "Dropdown menu" out of the denominator on the strength of
+    // four letters, and a guard that skips ordinary controls gets switched off.
+    const d = new ScriptedDriver([{ name: 'Dropdown menu', effect: VISIBLE }]);
+    const r = await sweep({ driver: d, url });
+
+    expect(d.clicks).toHaveLength(1);
+    expect(r.affordances).toHaveLength(1);
+  });
+
+  it('leaves a disabled destructive control as the refusal it already is', async () => {
+    // The one place the guard deliberately does not apply. The page refuses
+    // this control and says why, so nothing is pressed to measure it — guarding
+    // it would delete a real verdict and shrink the denominator for no safety.
+    const d = new ScriptedDriver([
+      { name: 'Delete account', disabled: true, disabledReason: 'owners only' },
+    ]);
+    const r = await sweep({ driver: d, url });
+
+    expect(d.clicks).toHaveLength(0);
+    expect(r.affordances).toHaveLength(1);
+    expect(r.affordances[0]?.effectClass).toBe('refuse');
+    expect(r.affordances[0]?.refusedReason).toBe('owners only');
+  });
+});
+
+describe('a control that ends the session', () => {
+  it('is refused, because signing out invalidates every later measurement', async () => {
+    // Found live on tryassay.ai's signed-in dashboard 2026-08-27: the sweep
+    // pressed "Sign Out". Nothing was destroyed and it was still the worst
+    // press of the run. The sweep re-navigates before every control, so from
+    // that point every reload landed on a login page and every remaining
+    // measurement described a different application than the one under review.
+    // A guard that only asks "does this delete data" does not catch it.
+    const d = new ScriptedDriver([
+      { name: 'Sign Out', effect: VISIBLE },
+      { name: 'Log out', effect: VISIBLE },
+      { name: 'Reports', effect: VISIBLE },
+    ]);
+    const r = await sweep({ driver: d, url });
+
+    expect(d.clicks).toHaveLength(1);
+    expect(r.affordances.map((a) => a.name)).toEqual(['Reports']);
+    const refused = (r.unmeasured ?? []).map((u) => u.name);
+    expect(refused).toEqual(['Sign Out', 'Log out']);
+  });
+});

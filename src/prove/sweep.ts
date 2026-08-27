@@ -355,6 +355,93 @@ const TRIGGER_TOP_SOURCE = `(function (sel) {
   return e ? Math.round(e.getBoundingClientRect().top) : null;
 })`;
 
+/**
+ * Names the sweep refuses to press.
+ *
+ * Everything else in this file is about measuring honestly. This is the one
+ * part that is about not doing damage, and it was missing entirely: measured
+ * 2026-08-27, the sweep pressed all 34 controls on brazilnut.ai and every
+ * control on a signed-in dashboard at tryassay.ai without once asking what a
+ * control does. There was no list of any kind. And a click that will not land
+ * is retried once — so a "Delete account" it happened to enumerate would have
+ * been pressed twice, against a live tenant, by a tool whose whole claim is
+ * that it is safe to point at a running application.
+ *
+ * Matching is word-boundary and case-insensitive against the accessible name,
+ * because the name is all the sweep knows about a control before pressing it.
+ * That is a blunt instrument on purpose: it cannot tell the "Cancel" that
+ * closes a dialog from the "Cancel" that ends a subscription, and it does not
+ * try. The two costs are not the same size. A false positive is one control
+ * named in `unmeasured` with a one-line reason, which a human overrules in
+ * seconds; a false negative is an email sent, a row gone, or a card charged,
+ * and nobody overrules that.
+ *
+ * Grouped by what pressing one costs:
+ *   data that does not come back   delete remove destroy wipe drop overwrite
+ *                                  terminate reset restore
+ *   money that leaves              pay charge buy purchase checkout refund
+ *                                  transfer withdraw
+ *   something a person receives    send resend publish unpublish submit
+ *   access, ended                  deactivate disable cancel revoke unsubscribe
+ *                                  disconnect unlink uninstall archive
+ *   a decision that is one-way     approve reject decline merge confirm
+ *   the session itself             sign out signout log out logout
+ *
+ * That last group is the one this list was missing, and a live run found it:
+ * sweeping tryassay.ai's signed-in dashboard 2026-08-27, the sweep pressed
+ * "Sign Out". Nothing was destroyed, and it was still the worst press of the
+ * run — the sweep re-navigates before every single control, so from that point
+ * on every reload landed on a login page and every remaining measurement was
+ * taken against a different application than the one under review. A guard
+ * that only asks "does this delete data" misses it, because ending the session
+ * costs nothing except the truth of everything measured afterwards.
+ *
+ * `confirm` is the deliberate over-reach: it is the second half of every
+ * destructive dialog and of every harmless one, and the name cannot say which
+ * question it answers. `resend` and `unpublish` are here because word-boundary
+ * matching cannot reach them from `send` and `publish` — the boundary that
+ * saves "Dropdown" from `drop` also hides "Resend invoice" from `send`.
+ *
+ * The limit worth stating: it reads the name and nothing else. A link labelled
+ * "Manage" whose href is /account/delete is not caught, and no list of names
+ * can catch it.
+ */
+export const DESTRUCTIVE_PATTERNS: readonly string[] = [
+  'delete', 'remove', 'destroy', 'wipe', 'drop', 'overwrite', 'terminate', 'reset', 'restore',
+  'pay', 'charge', 'buy', 'purchase', 'checkout', 'refund', 'transfer', 'withdraw',
+  'send', 'resend', 'publish', 'unpublish', 'submit',
+  'deactivate', 'disable', 'cancel', 'revoke', 'unsubscribe', 'disconnect', 'unlink',
+  'uninstall', 'archive',
+  'approve', 'reject', 'decline', 'merge', 'confirm',
+  'sign out', 'signout', 'log out', 'logout',
+];
+
+/**
+ * Which pattern a name matches, or null.
+ *
+ * `\b` is attached only where the pattern's own edge is a word character, so a
+ * caller-supplied pattern that begins or ends in punctuation still matches
+ * something rather than nothing. Everything is escaped first: `avoid` arrives
+ * from a config file, and a stray `(` in it has to be a bracket rather than an
+ * unterminated group that throws in the middle of a sweep.
+ *
+ * Blank patterns are dropped. An empty string compiles to a regex that matches
+ * every name, which would guard the entire page while looking like a typo — and
+ * a guard that silently skips everything reports a page with no controls, which
+ * this backend already treats as the most suspicious result there is.
+ */
+export function destructivePattern(name: string, extra: readonly string[] = []): string | null {
+  for (const p of [...DESTRUCTIVE_PATTERNS, ...extra]) {
+    const pattern = p.trim();
+    if (pattern === '') continue;
+    const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const left = /^\w/.test(pattern) ? '\\b' : '';
+    const right = /\w$/.test(pattern) ? '\\b' : '';
+    if (new RegExp(`${left}${escaped}${right}`, 'i').test(name)) return pattern;
+  }
+  return null;
+}
+
 export interface SweepOptions {
   driver: UiDriver;
   url: string;
@@ -370,6 +457,27 @@ export interface SweepOptions {
   /** Journey verdict, supplied by whoever drove Phase 5. */
   journey?: ProveReport['journey'];
   maxAffordances?: number;
+  /**
+   * Extra control names to refuse, ADDED to `DESTRUCTIVE_PATTERNS` and never
+   * replacing them. A caller who knows their own app has a "Fire the cannon"
+   * button has told us about that button; they have not thereby declared the
+   * other thirty-five words safe, and reading their list as a replacement would
+   * turn one piece of local knowledge into a silently disarmed guard.
+   */
+  avoid?: readonly string[];
+  /**
+   * Press the guarded controls anyway. Default false, and the default is the
+   * point — this exists for a throwaway staging tenant nobody minds losing,
+   * where the guard is the only thing standing between the sweep and the
+   * controls most worth measuring.
+   *
+   * It is not recorded in the report, because `ProveReport` has nowhere honest
+   * to record it: every field there is a claim about a control, and this is a
+   * claim about the run. Faking one by pushing a synthetic entry into
+   * `unmeasured` would inflate the denominator the rest of this file exists to
+   * keep true.
+   */
+  pressDestructive?: boolean;
 }
 
 function promiseFor(a: Inventoried): EffectClass {
@@ -444,6 +552,36 @@ export async function sweep(opts: SweepOptions): Promise<ProveReport> {
         effectClass: 'refuse',
         refusedReason: a.disabledReason,
         measurement: await measure(driver, a.selector),
+      });
+      continue;
+    }
+
+    // The last point at which nothing has been done to this control yet.
+    //
+    // Everything below here touches it: the navigate branch hovers it, and the
+    // measured path marks the page and clicks for real. So the question "should
+    // this be pressed at all" has to be answered here, above all of it — a
+    // guard that ran next to `driver.click` would already have rested the
+    // pointer on "Cancel subscription" and fired whatever mouseenter is wired
+    // to it.
+    //
+    // Checked BELOW the disabled branch on purpose, and that is the one place
+    // it deliberately does not apply. A control the page itself refuses cannot
+    // be fired, so measuring its perceptibility presses nothing; guarding it
+    // would delete a real verdict — a visible refusal is a design decision this
+    // sweep is supposed to confirm — and shrink the denominator for no safety.
+    const avoided = opts.pressDestructive === true ? null : destructivePattern(a.name, opts.avoid);
+    if (avoided !== null) {
+      unmeasured.push({
+        selector: a.selector,
+        role: a.role,
+        name: a.name,
+        reason:
+          `refused to press it: the name matches the destructive pattern "${avoided}". ` +
+          'The sweep presses for real, against the running application, and retries once when a ' +
+          'click will not land — so this control would have fired twice. It is named here rather ' +
+          'than dropped, because an unpressed control and a passing one must never read alike. ' +
+          'Set prove.pressDestructive to sweep it anyway.',
       });
       continue;
     }
